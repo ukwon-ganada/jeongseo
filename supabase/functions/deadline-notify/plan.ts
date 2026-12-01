@@ -103,3 +103,40 @@ export function roomMessage(code: string, client: string, charge: string, lines:
   const lw = lawyersLine(charge);
   return [head, ...(lw ? ["담당 " + lw] : []), "", ...lines].join("\n").trimEnd();
 }
+
+// ── 우리는 상소 안 함 → 검사 상소 여부만 확인 (2026-12-01 석원, 박태은 2026고합100248) ──
+//  변호사가 방에 "우리는 항소 안 함"이라고 분명히 말했거나(appeal_waive) [상소 안 함]으로 확정한 항소·상고 기한은
+//  더 알리지 않는다(마감 전날 다시 알림도 없음). 대신 검사 상소장이 들어오면 한 번, 마감 뒤 3일까지 없으면 한 번 알린다.
+export type Waive = { channel_id: string; works_user_id: string; said_at: string };
+export const APPEAL_KINDS = new Set(["항소", "상고"]);
+export const NO_PROS_AFTER = 3; // 마감 뒤 며칠까지 검사 상소장이 안 보이면 "없음"으로 알림 (로웨어 반영이 늦을 수 있어서)
+
+// 선고 뒤(마감 10일 전부터) 마감일까지 그 방에서 한 말만 이 기한에 쓴다
+export function waiveFor(waives: Waive[], channels: string[], due: string): Waive | undefined {
+  const from = addDays(due, -10);
+  return waives.filter((w) => channels.includes(w.channel_id))
+    .map((w) => ({ w, d: new Date(Date.parse(w.said_at) + 9 * 3600e3).toISOString().slice(0, 10) }))
+    .filter((x) => x.d >= from && x.d <= due)
+    .sort((a, b) => a.d.localeCompare(b.d))[0]?.w;
+}
+
+export function prosAppeal(evs: any[], kind: string, due: string): any | undefined {
+  const re = new RegExp(kind + "장\\s*제출");
+  const from = addDays(due, -8);
+  return (evs || []).find((e) => /^\s*검사/.test(String(e.lp_contents || "")) && re.test(String(e.lp_contents || "")) && String(e.lp_appoint_date || "").slice(0, 10) >= from);
+}
+
+// 검사 상소 확인 줄: 들어왔으면 "검사 항소장 제출", 마감 3일 뒤까지 없으면 "검사 항소 기록 없음". 각각 한 번만
+export function prosTrackLines(code: string, kind: string, due: string, today: string, evs: any[], sent: SentRow[]): string[] {
+  const p = prosAppeal(evs, kind, due);
+  const md = (d: string) => Number(d.slice(5, 7)) + "." + Number(d.slice(8, 10));
+  if (p) {
+    const head = "⚖️ 검사 " + kind + "장 제출  " + String(p.lp_appoint_date).slice(0, 10);
+    if (sent.some((r) => r.body.includes(code) && r.body.includes("⚖️ 검사 " + kind + "장 제출"))) return [];
+    return [head + "(" + wk(String(p.lp_appoint_date).slice(0, 10)) + ")", "    우리는 " + kind + "하지 않음 · " + kind + " 마감 " + md(due)];
+  }
+  if (today < addDays(due, NO_PROS_AFTER)) return [];
+  const head = "⚖️ 검사 " + kind + " 기록 없음";
+  if (sent.some((r) => r.body.includes(code) && r.body.includes(head))) return [];
+  return [head + "  (" + kind + " 마감 " + md(due) + " 지남)", "    나의사건에 검사 " + kind + "장이 아직 보이지 않습니다"];
+}

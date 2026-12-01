@@ -14,7 +14,7 @@
 import { computeDeadlines, type Deadline, type OtherCase } from "../case-view/deadlines.ts";
 import { computeInvDeadlines } from "../case-view/inv_deadlines.ts";
 import { worksToken, type AuthEnv } from "../meet-sync/works_auth.ts";
-import { card, isTeamCase, pick, roomMessage, deadlineLines, type SentRow } from "./plan.ts";
+import { APPEAL_KINDS, card, isTeamCase, pick, prosTrackLines, roomMessage, deadlineLines, waiveFor, type SentRow, type Waive } from "./plan.ts";
 
 export type Env = AuthEnv & { sbUrl: string; sbKey: string; bots?: string[] };
 const API = "https://www.worksapis.com/v1.0";
@@ -44,7 +44,7 @@ async function restAll(env: Env, path: string, fetcher: typeof fetch): Promise<a
 const inList = (xs: (string | number)[]) => "(" + xs.map((x) => typeof x === "number" ? x : '"' + String(x).replace(/"/g, "") + '"').join(",") + ")";
 
 export type Item = { room: string; code: string; head: string; kind: string; due: string; send: boolean; why: string; lines?: string[] };
-export type Plan = { today: string; rooms: { channel: string; text: string; cards: any[] }[]; items: Item[]; noRoom: { code: string; client: string; charge: string; kind: string; due: string; why: string }[]; all: AllItem[] };
+export type Plan = { today: string; rooms: { channel: string; text: string; cards: any[] }[]; items: Item[]; noRoom: { code: string; client: string; charge: string; kind: string; due: string; why: string }[]; all: AllItem[]; toConfirm: { l_code: string; kind: string; due: string; works_user_id: string; channel_id: string }[] };
 // 관리 화면용: 계산된 기한 전부(보내든 안 보내든, 방이 있든 없든)
 export type AllItem = { lNum: number; lCode: string; code: string; client: string; charge: string; room: string | null; kind: string; due: string; st: string; dlWhy: string; send: boolean; why: string; muted: boolean };
 
@@ -102,13 +102,32 @@ export async function buildPlan(env: Env, today: string, fetcher: typeof fetch =
 
   const mutes: Mute[] = (await restAll(env, `deadline_mute?select=l_code,kind,due&undone_at=is.null`, fetcher).catch(() => [])).map((m) => ({ l_code: nz(m.l_code), kind: nz(m.kind), due: m.due ? nz(m.due) : null }));
 
-  const plan: Plan = { today, rooms: [], items: [], noRoom: [], all: [] };
+  // 변호사가 방에 "우리는 항소 안 함"이라고 한 기록 (works-bot-callback no_appeal.ts, 2026-12-01 석원)
+  const waives: Waive[] = (await restAll(env, `appeal_waive?select=channel_id,works_user_id,said_at&said_at=gte.${addDays(today, -60)}`, fetcher).catch(() => []))
+    .map((w) => ({ channel_id: nz(w.channel_id), works_user_id: nz(w.works_user_id), said_at: nz(w.said_at) }));
+
+  const plan: Plan = { today, rooms: [], items: [], noRoom: [], all: [], toConfirm: [] };
   const perRoom = new Map<string, { code: string; client: string; charge: string; lines: string[]; cards: any[] }>();
   const add = (c: any, room: any | null, dls: Deadline[], codeShown: string) => {
     for (const dl of dls) {
       const code = nz(c.l_code);
       const muted = isMuted(mutes, code, dl.kind, dl.d);
-      const p0 = pick(dl, code, today, sent, cf.get(cfKey(code, dl.kind, dl.d)));
+      // 우리는 상소 안 함(방 글 또는 [상소 안 함] 확정) → 상소 기한은 더 알리지 않고 검사 상소 여부만 알린다
+      const conf = cf.get(cfKey(code, dl.kind, dl.d));
+      const chans = (roomsOf.get(Number(c.l_num)) || []).map((r: any) => nz(r.channel_id));
+      const wv = APPEAL_KINDS.has(dl.kind) && dl.d && dl.st !== "done" && dl.st !== "expected" && !conf ? waiveFor(waives, chans, dl.d) : undefined;
+      if (wv) plan.toConfirm.push({ l_code: code, kind: dl.kind, due: dl.d, works_user_id: wv.works_user_id, channel_id: wv.channel_id });
+      const noAppeal = APPEAL_KINDS.has(dl.kind) && dl.d && dl.st !== "done" && (!!wv || conf?.action === "상소 안 함");
+      if (noAppeal) {
+        plan.all.push({ lNum: Number(c.l_num), lCode: code, code: codeShown, client: nz(c.l_client), charge: nz(c.charge_lawyer), room: room ? room.channel_id : null, kind: dl.kind, due: dl.d, st: nz(dl.st), dlWhy: nz(dl.why), send: false, why: wv ? "변호사 방 글: 상소 안 함" : "[상소 안 함] 확인", muted });
+        const lines = room ? prosTrackLines(codeShown, dl.kind, dl.d, today, evBy.get(Number(c.l_num)) || [], sent) : [];
+        if (lines.length) {
+          const g = perRoom.get(room.channel_id) || perRoom.set(room.channel_id, { code: codeShown, client: nz(c.l_client), charge: nz(c.charge_lawyer), lines: [], cards: [] }).get(room.channel_id)!;
+          g.lines.push(...lines);
+        }
+        continue;
+      }
+      const p0 = pick(dl, code, today, sent, conf);
       const p = muted && p0.send ? { send: false, why: "알림 끔" } : p0;
       plan.all.push({ lNum: Number(c.l_num), lCode: code, code: codeShown, client: nz(c.l_client), charge: nz(c.charge_lawyer), room: room ? room.channel_id : null, kind: dl.kind, due: dl.d, st: nz(dl.st), dlWhy: nz(dl.why), send: p.send, why: p.why, muted });
       if (!room) {
@@ -201,5 +220,11 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
       result.push({ channel: r.channel, error: String((e as Error)?.message || e) });
     }
   }
-  return json({ dryRun: false, today, sent: result, noRoom: plan.noRoom });
+  // 방 글로 알아본 "상소 안 함"을 사람 확정 기록으로도 남겨 사건 화면 기한 탭에 회색 [상소 안 함]으로 보이게
+  for (const t of plan.toConfirm) {
+    const r = await fetcher(env.sbUrl + "/rest/v1/deadline_confirm", { method: "POST", headers: { apikey: env.sbKey, Authorization: "Bearer " + env.sbKey, "Content-Type": "application/json", Prefer: "return=minimal" },
+      body: JSON.stringify({ l_code: t.l_code, kind: t.kind, due: t.due, action: "상소 안 함", works_user_id: t.works_user_id, channel_id: t.channel_id }) }).catch(() => null);
+    await r?.body?.cancel();
+  }
+  return json({ dryRun: false, today, sent: result, noRoom: plan.noRoom, confirmed: plan.toConfirm.length });
 }
