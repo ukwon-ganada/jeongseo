@@ -29,6 +29,7 @@
 //         (Callback 이벤트: postback + 파일 + 텍스트(시험봇만))
 // ============================================================================
 
+import { handleNoAppealText, looksLikeNoAppeal } from "./no_appeal.ts";
 import { handleAttendText, looksLikeAttend } from "./attend_text.ts";
 import { saveRoomFile } from "./room_file.ts";
 import { linkPicked, linkRoomAnyBot, relinkRoom } from "./room_link.ts";
@@ -330,6 +331,17 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
         { channelId, text: String(content.text), sentAt: ev?.issuedTime || ev?.createdTime, userId }, fetcher)
         .then((r) => console.log("attend", r.how, r.saved))
         .catch((e) => console.error("attend fail", String(e?.message || e).slice(0, 200))));
+    }
+  }
+
+  // 사건방 글 → 변호사가 "우리는 항소 안 함"이라고 분명히 말하면 기록 (2026-12-01 석원, 박태은 2026고합100248). 두 봇 모두
+  if (!schedCmd && ev?.type === "message" && content?.type === "text" && channelId && looksLikeNoAppeal(String(content?.text || ""))) {
+    const botId = req.headers.get("x-works-botid") || String(ev?.botId || "");
+    if ((env.scheduleBots || ["13580302"]).includes(botId)) {
+      background(handleNoAppealText({ sbUrl: env.sbUrl, sbKey: env.sbKey, anthropicKey: env.anthropicKey, model: "claude-sonnet-5-5" },
+        { channelId, text: String(content.text), sentAt: ev?.issuedTime || ev?.createdTime, userId }, fetcher)
+        .then((r) => console.log("no-appeal", r.how))
+        .catch((e) => console.error("no-appeal fail", String(e?.message || e).slice(0, 200))));
     }
   }
 
