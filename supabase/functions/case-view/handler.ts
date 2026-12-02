@@ -797,6 +797,18 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
       bg(logView(env, who, "sched:" + (r?.url ? "ok" : "none"), room, null, fetcher));
       return json(r?.url ? { url: r.url, plan: r.plan ?? null } : { why: nz(r?.why) || "일정을 만들지 못했습니다" });
     }
+    // [문자] → [인지·송달료](석원 2026-12-02): 방 최근 사진의 가상계좌 납부 안내. 읽기·검사는 works-bot-callback(pay_read.ts)
+    if (body?.action === "pay") {
+      let room = nz(body.room);
+      if (!room && nz(body.case)) {
+        const w = await rest(env, `works_room_case?select=channel_id&case_no=in.${enc(inList(caseNoVariants(nz(body.case))))}&order=is_primary.desc,updated_at.desc&limit=1`, {}, fetcher).catch(() => []) || [];
+        room = nz(w[0]?.channel_id);
+      }
+      if (!room) return json({ why: "이 사건의 방을 찾지 못했습니다" });
+      const r = await autoLink(env, { pay: room, caseNo: nz(body.case) } as any, fetcher) as any;
+      bg(logView(env, who, "pay:" + (r?.pay ? "ok" : "none"), room, null, fetcher));
+      return json(r?.pay ? { pay: r.pay } : { why: nz(r?.why) || "납부 안내 사진을 읽지 못했습니다" });
+    }
     // 휴대폰 [일정 입력] → [저장]: 확인·고친 일정을 변호사 캘린더에 넣기 (works-bot-callback 내부 schedSave)
     if (body?.action === "sched-save") {
       const e = body.event || {};
