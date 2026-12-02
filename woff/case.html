@@ -478,14 +478,21 @@ var LW_SMS='https://jeongseolaw.lawware.kr/groupware/popbill_main.html';
 // 수사 단계인지: 자체 수사 사건(inv)이거나, 로웨어 사건이라도 법원 사건번호(2026고단1492처럼 숫자+한글+숫자)가 아니면(2026-2013 같은 경찰 사건) 수사로 본다(2026-11-27 석원)
 function smsInv(){ var c=String(data.caseNo||'').replace(/\s/g,''); return !!data.inv || /형제|내사|진정/.test(c) || !/^\d{2,4}[가-힣]{1,4}\d+$/.test(c); }
 function smsTo(){ var f=(data.info&&data.info.fields)||{}; return String(f.client_phone||'').split(/[,\/]/)[0].replace(/\D/g,''); }
-function smsUrl(toIn, ov){
+// 법원 사건번호(2026가단65028 등)가 있는 사건: 인지·송달료 안내를 보낼 수 있다(로웨어 미등록 방도)
+function smsCourtNo(){ var c=String(data.caseNo||'').replace(/\s/g,''); return /^\d{2,4}[가-힣]{1,4}\d+$/.test(c) && !/형제|내사|진정/.test(c); }
+// pay: 인지·송달료 문자(undefined면 기일·조사일정 문자). null이면 내용 없이 연다
+function smsUrl(toIn, ov, pay){
   if((view!=='hearing' && view!=='dates') || sub.scope==='all' || !data || data.roomOnly) return '';
   if(/Android|iPhone|iPad|iPod/i.test(navigator.userAgent||'')) return '';
   var to=toIn!=null ? String(toIn).replace(/\D/g,'') : smsTo();
   var lw=Number(data.lNum) > 0 && !!data.caseNo;
-  // 로웨어에 없는 수사 사건방(2026-11-25 석원): 사건번호 없이 사건정보의 의뢰인 번호와 조사일정 안내만으로 연다(번호가 없으면 받는번호 빈 칸)
-  if(!lw && !smsInv()) return '';
-  var msg=smsInv() ? invMsg() : smsMsg(ov);
+  var msg;
+  if(pay!==undefined){ if(!smsCourtNo()) return ''; msg=pay ? payMsg(pay) : ''; }
+  else {
+    // 로웨어에 없는 수사 사건방(2026-11-25 석원): 사건번호 없이 사건정보의 의뢰인 번호와 조사일정 안내만으로 연다(번호가 없으면 받는번호 빈 칸)
+    if(!lw && !smsInv()) return '';
+    msg=smsInv() ? invMsg() : smsMsg(ov);
+  }
   return LW_SMS+'?'+(to.length>=9?'to='+to+'&':'')+'tab=sms'+(lw?'&l_num='+encodeURIComponent(data.lNum)+'&l_code='+encodeURIComponent(data.caseNo):'')+(msg?'&msg='+encodeURIComponent(msg):'');
 }
 // 조사일정 안내 문자(2026-11-25, 실제 보낸 문구 기준): 사건방 대화에서 뽑은 다가오는 조사 일정으로 채운다
@@ -526,6 +533,23 @@ function smsMsg(ov){
   if(crim) L.push('', '* 형사사건의 경우 꼭 출석을 하여야 합니다.');
   return L.join('\n');
 }
+// 인지·송달료 안내 문자(2026-12-02 석원, 로웨어 문자현황의 실제 보낸 문구 기준): 방에 올라온 가상계좌요청결과 사진을 서버가 두 번 읽어 맞을 때만 p가 온다
+function payMsg(p){
+  var f=(data.info&&data.info.fields)||{}, name=String(f.client_name||'').replace(/\s*\(.*$/,'').trim();
+  if(!name){ var tm=String(data.title||'').match(/\)_?([가-힣]{2,5})_/); name=tm?tm[1]:''; }
+  var code=(String(data.caseNo||'').match(/\d([가-힣]+)\d/)||['',''])[1];
+  var doc=/^(가|드|구)/.test(code)?'소장이':/^(나|르|누)/.test(code)?'항소장이':/^(다|므|두)/.test(code)?'상고장이':/^카/.test(code)?'신청서가':'';
+  var won=function(n){ return Number(n).toLocaleString('ko-KR')+' 원'; };
+  var court=String(p.court||data.court||'').replace(/지법(?=\s|$)/,'지방법원').trim();
+  var L=['안녕하세요 법무법인 정서입니다','',
+    (name?name+'님 ':'')+(doc && (p.stamp||p.service)?doc+' 제출되어 ':'')+(p.stamp||p.service?'인지송달료':'법원보관금')+' 안내문자 송부해드립니다.',
+    '('+[court, data.caseNo].filter(Boolean).join(' ')+')', '아래 계좌로 입금 부탁드리겠습니다', ''];
+  if(p.stamp) L.push('인지 '+won(p.stamp));
+  if(p.service) L.push('송달료 '+won(p.service));
+  if(p.deposit) L.push('법원보관금 '+won(p.deposit));
+  L.push('총 '+won(p.total), '', '['+p.bank+'  '+p.account, '예금주: '+(p.holder||'대법원 전자소송')+']', '', '감사합니다');
+  return L.join('\n');
+}
 // [일정]과 같은 판단(case-view sched → 로웨어 / 도우미 알림 / 최근 사진·통지서)으로 로웨어에 아직 없는 기일을 찾는다
 function planOverride(p){
   if(!p || !p.date || /^로웨어/.test(p.source||'')) return null;
@@ -533,13 +557,40 @@ function planOverride(p){
   var loc=String(p.location||''), room=par || loc.replace(/^\S*법원(\s+\S*지원)?\s*/,'');
   return {d:p.date, tm:p.time||'', kind:(desc.match(/[가-힣]*기일/)||['기일'])[0], court:loc, room:room};
 }
+var smsKind='';
 function smsOpen(to){
+  if(smsKind==='pay'){
+    var pw=window.open('about:blank', 'lw_sms', 'width=1280,height=900'), pbase=smsUrl(to, null, null);
+    if(!pw || !pbase) return;
+    api({action:'pay', room:ctx.room||'', 'case':data.caseNo}).then(function(j){
+      if(j && j.pay) pw.location=smsUrl(to, null, j.pay) || pbase;
+      else { pw.location=pbase; toast((j&&j.why)||'납부 안내 사진을 읽지 못했습니다'); }
+    }).catch(function(){ pw.location=pbase; });
+    return;
+  }
   var w=window.open('about:blank', 'lw_sms', 'width=1280,height=900'), base=smsUrl(to);
   if(!w || !base) return;
   if(smsInv() || !(Number(data.lNum) > 0)){ w.location=base; return; }
   api({action:'sched', room:ctx.room||'', 'case':data.caseNo}).then(function(j){
     var ov=planOverride(j && j.plan); w.location = ov ? (smsUrl(to, ov) || base) : base;
   }).catch(function(){ w.location=base; });
+}
+// [문자]: 보낼 수 있는 문자가 둘이면 고르게(기일·조사일정 / 인지·송달료), 하나면 바로
+function smsKinds(){ var k=[]; if(smsUrl()) k.push(['hr', smsInv()?'조사일정':'기일']); if(smsUrl(null, null, null)) k.push(['pay','인지·송달료']); return k; }
+function smsPick(k){
+  var p=$('#smspop'); if(p) p.remove();
+  smsKind=k;
+  // 의뢰인 번호가 없으면 여기서 한 번 받아 사건정보에 저장하고 연다(2026-11-25 석원). 비워 두면 받는번호 빈 칸으로 연다
+  if(smsTo().length<9 && Number(data.lNum)){ smsAsk(); return; }
+  smsOpen();
+}
+function smsChoose(){
+  var old=$('#smspop'); if(old){ old.remove(); return; }
+  var ks=smsKinds(); if(!ks.length) return;
+  if(ks.length===1){ smsPick(ks[0][0]); return; }
+  var d=document.createElement('div'); d.className='smspop'; d.id='smspop';
+  d.innerHTML=ks.map(function(k){ return '<button class="btn-ghost" data-sk="'+k[0]+'">'+k[1]+'</button>'; }).join('');
+  $('.hbtns').appendChild(d);
 }
 function smsAsk(){
   var old=$('#smspop'); if(old){ old.remove(); return; }
@@ -550,7 +601,7 @@ function smsAsk(){
 }
 function smsGo(){
   var i=$('#smsno'); if(!i) return; var raw=i.value.trim(), no=raw.replace(/\D/g,'');
-  var u=smsUrl(no.length>=9?no:''); $('#smspop').remove(); if(!u) return;
+  var u=smsKind==='pay' ? smsUrl(no.length>=9?no:'', null, null) : smsUrl(no.length>=9?no:''); $('#smspop').remove(); if(!u) return;
   smsOpen(no.length>=9?no:'');
   if(no.length<9) return;
   var ln=data.lNum, fmt=no.length===11?no.replace(/(\d{3})(\d{4})(\d{4})/,'$1-$2-$3'):raw;
@@ -1080,10 +1131,8 @@ document.addEventListener('click', function(e){
   var b=e.target.closest('button'); if(!b) return;
   if(b.id==='tledit'){ if(tl.on) return; tlOpen(); window.scrollTo(0,0); }
   if(b.id==='tlref') tlRefresh(b);
-  if(b.id==='smsbtn'){ var u=smsUrl(); if(!u) return;
-    // 의뢰인 번호가 없으면 여기서 한 번 받아 사건정보에 저장하고 연다(2026-11-25 석원). 비워 두면 받는번호 빈 칸으로 연다
-    if(smsTo().length<9 && Number(data.lNum)){ smsAsk(); return; }
-    smsOpen(); }
+  if(b.id==='smsbtn') smsChoose();
+  if(b.dataset.sk) smsPick(b.dataset.sk);
   if(b.id==='smsgo') smsGo();
   if(b.id==='tlcancel'){ tl.on=false; render(); }
   if(b.id==='tlsave') tlSave(b);
@@ -1154,7 +1203,7 @@ function render(){
   var canTl = view==='timeline' && sub.tv!=='lw' && !!data.lNum;
   $('#impbtn').hidden = !canTl || tl.on; $('#tledit').hidden = !canTl || tl.on;
   $('#tlref').hidden = !canTl || tl.on || !(Number(data.lNum) < 0);
-  $('#smsbtn').hidden = !smsUrl(); if($('#smsbtn').hidden && $('#smspop')) $('#smspop').remove();
+  $('#smsbtn').hidden = !smsKinds().length; if($('#smsbtn').hidden && $('#smspop')) $('#smspop').remove();
   $('#main').innerHTML = (VIEWS[view]||VIEWS.timeline)();
 }
 document.addEventListener('click', function(e){
