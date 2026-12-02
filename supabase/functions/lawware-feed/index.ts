@@ -6,7 +6,7 @@
 //   2) 송달 비고의 'YYYY.MM.DD 도달'을 delivered_date 로 뽑는다 (lw_ingest_events 함수에서).
 //   3) 사건 상세(law_view_json)를 허용 목록 칸만 lw_case_detail 에 저장한다.
 //      오늘 바뀐 사건 먼저, 남는 시간에 오래된 사건부터 조금씩 돈다.
-//   4) 사건 목록 표(cases)에 없는 진행 사건이면 새 줄로 넣는다(있는 줄은 그대로).
+//   4) 사건 목록 표(cases)에 없는 진행 사건이면 새 줄로 넣는다. 있는 줄은 사건번호·법원이 바뀐 경우 그 두 칸만 맞춘다.
 //
 // 호출: POST { from?: "YYYY-MM-DD", to?: "YYYY-MM-DD", detailLimit?: number, startOffset?: number }
 //   헤더 x-cron-secret 이 lw_settings.cron_secret 과 같아야 한다 (pg_cron 이 붙여 보냄).
@@ -199,7 +199,7 @@ Deno.serve(async (req) => {
 
     // 1·2) 하루 변경분 + 송달 도달일
     const feed = await fetchFeed(store, from, to, startOffset);
-    const { data: allCases } = await db.from("cases").select("l_num, l_code, charge_lawyer");
+    const { data: allCases } = await db.from("cases").select("l_num, l_code, court, charge_lawyer");
     const skip = new Set((allCases ?? []).filter((c: any) => isOtherTeam(c.charge_lawyer)).map((c: any) => Number(c.l_num)));
     const rows = feed.rows.filter((r: any) => !skip.has(Number(r.l_num)));
     total = feed.total;
@@ -254,6 +254,21 @@ Deno.serve(async (req) => {
     if (fill.length) {
       const { error } = await db.from("cases").upsert(fill, { onConflict: "l_num", ignoreDuplicates: true });
       if (error) console.log("cases 채우기 실패", error.message);
+    }
+    // 5) 이미 있는 줄이라도 로웨어에서 사건번호·법원이 바뀌었으면 그 두 칸만 맞춘다 (석원 2026-12-02 이상한 사건:
+    //    로웨어 사건번호가 '2026-이상한' → '2026가단65028'로 바뀌었는데 cases 에는 옛 번호가 남아 사건방 연결이 안 됨)
+    const known = new Map((allCases ?? []).map((c: any) => [Number(c.l_num), c]));
+    for (const d of details) {
+      const c: any = known.get(Number(d.l_num));
+      const code = String(d.info?.l_code ?? "").trim(), court = String(d.info?.l_court ?? "").trim();
+      if (!c || !code) continue;
+      const patch: Record<string, string> = {};
+      if (code !== String(c.l_code ?? "").trim()) patch.l_code = code;
+      if (court && court !== String(c.court ?? "").trim()) patch.court = court;
+      if (!Object.keys(patch).length) continue;
+      const { error } = await db.from("cases").update({ ...patch, updated_at: new Date().toISOString() }).eq("l_num", d.l_num);
+      if (error) console.log("cases 번호 맞추기 실패", d.l_num, error.message);
+      else console.log("cases 번호 맞춤", d.l_num, JSON.stringify(patch));
     }
   } catch (e) {
     result.error = String(e);
