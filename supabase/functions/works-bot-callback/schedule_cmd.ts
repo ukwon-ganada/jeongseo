@@ -115,7 +115,7 @@ export function calendarUrl(p: Plan): string {
   return CAL_EDIT + "?" + q.toString();
 }
 
-async function rest(env: SchedEnv, path: string, fetcher: typeof fetch): Promise<any[]> {
+export async function rest(env: SchedEnv, path: string, fetcher: typeof fetch): Promise<any[]> {
   const r = await fetcher(env.sbUrl + "/rest/v1/" + path, { headers: { apikey: env.sbKey, Authorization: "Bearer " + env.sbKey } });
   if (!r.ok) { await r.body?.cancel(); return []; }
   return await r.json();
@@ -297,7 +297,7 @@ const READ_SYSTEM = `법률사무소 사건방에 올라온 사진(대법원 나
 - room은 법정(예: 316호법정), court는 법원 이름(예: 인천지방법원). 모르면 빈 글자.
 - 기일이 없거나 읽을 수 없으면 found=false.`;
 
-async function download(env: SchedEnv, url: string, auth: string, fetcher: typeof fetch): Promise<{ bytes: Uint8Array; ctype: string }> {
+export async function download(env: SchedEnv, url: string, auth: string, fetcher: typeof fetch): Promise<{ bytes: Uint8Array; ctype: string }> {
   const a = await fetcher(url, { headers: { Authorization: auth, ...(auth.includes(env.sbKey) ? { apikey: env.sbKey } : {}) }, redirect: "manual" });
   let res = a;
   if (a.status >= 300 && a.status < 400) {
@@ -311,7 +311,7 @@ async function download(env: SchedEnv, url: string, auth: string, fetcher: typeo
   return { bytes, ctype: (res.headers.get("content-type") || "").split(";")[0].trim() };
 }
 
-function b64(bytes: Uint8Array): string {
+export function b64(bytes: Uint8Array): string {
   let s = "";
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(s);

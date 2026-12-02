@@ -36,6 +36,7 @@ import { linkPicked, linkRoomAnyBot, relinkRoom } from "./room_link.ts";
 import { handleRoomFile, handleRoomText } from "./room_chat.ts";
 import { calToken, hearingNotify, works } from "./hearing_notify.ts";
 import { saveEvent } from "./sched_save.ts";
+import { readPay } from "./pay_read.ts";
 import { calendarUrl, handleScheduleCmd, isScheduleCmd, noteRoomImage, planForRoom, readRecentNotice } from "./schedule_cmd.ts";
 import { backfillHold, recheckAll, recheckLinked, recheckRoom, refreshRoomTitles } from "./inv_case.ts";
 
@@ -122,6 +123,17 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
         const m = String((e as Error)?.message || e);
         console.log("schedSave(internal) error", m.slice(0, 160));
         return Response.json({ why: /scope|토큰 실패 4/i.test(m) ? "캘린더 쓰기 권한이 아직 없습니다" : "캘린더에 넣지 못했습니다" });
+      }
+    }
+    // 사건 화면 [문자] → [인지·송달료](case-view action pay): 방 최근 사진의 가상계좌 납부 안내를 두 번 읽어 같을 때만 (pay_read.ts)
+    if (b?.pay) {
+      try {
+        const r = await readPay(env, String(b.pay), String(b.caseNo || ""), fetcher);
+        console.log("pay(internal)", r.pay ? "ok" : r.why);
+        return Response.json(r);
+      } catch (e) {
+        console.log("pay(internal) error", String((e as Error)?.message || e).slice(0, 160));
+        return Response.json({ why: "납부 안내 사진을 읽지 못했습니다" });
       }
     }
     // 사건 화면 메뉴 [일정](case-view action sched): 그 방 기일로 채운 웍스 캘린더 입력 창 주소
