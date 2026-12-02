@@ -118,3 +118,24 @@ Deno.test("일어나기 전 처분은 기한을 만들지 않음: 예정 줄·�
   ], T, "2026-11-20");
   assertEquals(ok.map((x) => [x.kind, x.d]), [["이의신청", "2027-02-05"]]);
 });
+
+// 전유빈 2026형제58094 (2026-12-02 석원: 송달일 모르면 처분일로)
+const rowsJeon = [
+  { kind: "기타", ev_date: "2026-11-27", summary: "항고 마감일", state: "예정", source: "chat-ai" },
+  { kind: "처분", ev_date: "2026-12-01", summary: "불기소 (불기소이유 결정문·이유서 수령)", source: "chat-ai" },
+];
+Deno.test("결정문 받은 날은 통지일이 아님 → 확인 필요, 직원이 적은 이른 마감일을 따름", () => {
+  const only = computeInvDeadlines([rowsJeon[1]], "(형/고소)이름", "2026-12-02")[0];
+  assertEquals(only.d, "2026-12-31");
+  assertEquals(/결정문 받은 날 12.01/.test(only.why) && /통지서 처분일 확인 필요/.test(only.why), true, only.why);
+  const withStaff = computeInvDeadlines([{ ...rowsJeon[0], ev_date: "2026-12-25" }, rowsJeon[1]], "(형/고소)이름", "2026-12-02")[0];
+  assertEquals(withStaff.d, "2026-12-25");
+  assertEquals(/방 글 마감 12.25 따름\(계산 12.31\) · 12.25\(금\)은 쉬는 날이라 법정 마감은 12.28/.test(withStaff.why), true, withStaff.why);
+});
+Deno.test("직원 마감일: 계산보다 늦으면 무시, 재항고 마감은 항고로 보지 않음, 주말 말일은 다음 평일로", () => {
+  const b = { kind: "처분", ev_date: "2026-11-06", summary: "불기소 처분" };
+  assertEquals(computeInvDeadlines([b, { kind: "기타", ev_date: "2026-12-20", summary: "항고 마감" }], "(형/고소)", "2026-11-10")[0].d, "2026-12-07");
+  assertEquals(computeInvDeadlines([b, { kind: "기타", ev_date: "2026-11-30", summary: "재항고 마감" }], "(형/고소)", "2026-11-10")[0].d, "2026-12-07");
+  assertEquals(computeInvDeadlines([b, { kind: "기일", ev_date: "2026-12-06", summary: "항고 마감일" }], "(형/고소)", "2026-11-10")[0].d, "2026-12-07");
+  assertEquals(computeInvDeadlines([b, { kind: "기일", ev_date: "2026-12-04", summary: "항고장 제출 마감" }], "(형/고소)", "2026-11-10")[0].d, "2026-12-04");
+});

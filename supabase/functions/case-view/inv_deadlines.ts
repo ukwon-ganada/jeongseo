@@ -7,6 +7,9 @@
 //    · 처분일만 있으면 처분일을 통지일로 본다(실제보다 이르거나 같아 안전)
 //  기간: 불기소 항고 30일 / 항고기각 → 재정신청 10일·재항고 30일 / 재정신청 기각 → 즉시항고 7일
 //        / 불송치 이의신청 3개월(2026.10.2 이후 통지분만)
+//  통지일을 모르면 처분일로 계산한다(석원 2026-12-02 "송달일을 정확히 모를 경우 안전하게 처분일로").
+//    · 결정문·이유서를 받은 날은 통지일이 아니다(처분일보다 늦다) → 그 날로 계산하되 "통지서 처분일 확인 필요"
+//    · 방에 직원이 적은 같은 종류의 마감일이 계산값보다 이르면 그 날을 따른다(전유빈 2026형제58094 직원 12.25 / 계산 12.31)
 //  말일이 토·일·공휴일이면 다음 평일(R20). 미뤄졌으면 원래 말일도 적는다.
 //  대상(R18): 우리 의뢰인이 고소인·피해자. 방 제목 괄호가 피의자·피고인 쪽이면 계산하지 않는다.
 //  예외: 약식명령 → 정식재판청구 7일(형소법 453조)은 피의자·피고인 쪽 기한이라 고소인 방에서는 계산하지 않는다.
@@ -27,7 +30,23 @@ export function clientRole(title: string): "victim" | "suspect" | "" {
 }
 
 type Rule = { side?: "suspect"; key: string; t: string; days?: number; months?: number; from?: string; strip: RegExp; done: RegExp };
-type Ev = { key: string; d: string; manual: boolean; notice: boolean; label: string };
+type Ev = { key: string; d: string; manual: boolean; notice: boolean; late: boolean; label: string };
+
+// 결정문·이유서를 받은 날(처분·통지보다 늦은 날)
+const LATE_DOC = /(이유서|결정문|결정서|이유\s*(통지|고지)|정보\s*공개)[^)]*(수령|받|도착|입수)|(수령|받)[^)]*(이유서|결정문|결정서)/;
+
+// 방에 직원이 적은 마감일 줄("항고 마감일" 등). 재항고·즉시항고를 항고로 착각하지 않게 앞 글자를 본다.
+function staffDueOf(rows: any[], key: string, lo: string, due: string): string {
+  const re = new RegExp("(^|[^재즉])" + key + "(장|서)?\\s*(제출\\s*)?(기간|기한)?\\s*마감");
+  let best = "";
+  for (const r of rows || []) {
+    const d = nz(r.ev_date).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || r.kind === "지시" || !re.test(nz(r.summary).replace(/\([^)]*\)/g, " "))) continue;
+    // 직원이 쉬는 날을 적었으면 법정 마감은 다음 평일 → 그래도 계산보다 이를 때만 직원 날짜를 따른다(2026-2984 12.06(일) = 계산 12.07)
+    if (d >= lo && dueDate(d, 0).due < due && (!best || d < best)) best = d;
+  }
+  return best;
+}
 
 // 처분 줄 → 생기는 기한들
 function eventOf(r: any, today = ""): { key: string; label: string } | null {
@@ -92,7 +111,8 @@ export function computeInvDeadlines(rows: any[], title: string, today: string): 
     const e = eventOf(r, today);
     const d = nz(r.ev_date).slice(0, 10);
     if (!e || !/^\d{4}-\d{2}-\d{2}$/.test(d)) continue;
-    evs.push({ key: e.key, d, manual: r.source === "manual", notice: /통지|수령|받|도달|송달/.test(nz(r.summary)), label: e.label });
+    const manual = r.source === "manual", late = !manual && LATE_DOC.test(nz(r.summary));
+    evs.push({ key: e.key, d, manual, late, notice: !late && /통지|수령|받|도달|송달/.test(nz(r.summary)), label: e.label });
   }
   const out: InvDeadline[] = [];
   for (const key of Object.keys(RULES)) {
@@ -109,11 +129,18 @@ export function computeInvDeadlines(rows: any[], title: string, today: string): 
       let due: string, moved: boolean, raw: string;
       if (rule.months) ({ due, moved, raw } = dueMonths(base.d, rule.months));
       else { const r = dueDate(base.d, rule.days!); due = r.due; moved = r.moved; raw = new Date(Date.parse(base.d) + rule.days! * 864e5).toISOString().slice(0, 10); }
+      const staff = staffDueOf(rows, rule.key, new Date(Date.parse(base.d) - 35 * 864e5).toISOString().slice(0, 10), due);
+      const calc = due;
+      if (staff) { due = staff; moved = false; }
       const done = (rows || []).find((r) => isDone(r, base.d, today) &&
         (r.filed == null ? rule.done.test(nz(r.summary)) : FILED_KEY[nz(r.filed)] === rule.key));
       const conf = base.manual ? "확정" : "미확정(대화 기준)";
-      const why = conf + " · " + base.label + (base.notice ? " 통지 " : " 처분 ") + md(base.d) + (base.notice ? "" : "(처분일을 통지일로 봄)") +
+      const why = conf + " · " + base.label + (base.late ? " 결정문 받은 날 " : base.notice ? " 통지 " : " 처분 ") + md(base.d) +
+        (base.late || base.notice ? "" : "(처분일을 통지일로 봄)") +
         " + " + (rule.months ? rule.months + "개월" : rule.days + "일") +
+        (staff ? " · 방 글 마감 " + md(staff) + " 따름(계산 " + md(calc) + ")" +
+          (dueDate(staff, 0).moved ? " · " + md(staff) + "(" + wk(staff) + ")은 쉬는 날이라 법정 마감은 " + md(dueDate(staff, 0).due) : "") : "") +
+        (base.late && !staff ? " · 통지서 처분일 확인 필요" : "") +
         (moved ? " · 원래 말일 " + md(raw) + "(" + wk(raw) + ")이 쉬는 날이라 다음 평일" : "") +
         (role ? "" : rule.side ? " · 의뢰인 지위(피고인 여부) 확인 필요" : " · 의뢰인 지위(고소인 여부) 확인 필요");
       out.push({ t: rule.t, d: due, kind: rule.key, st: done ? "done" : "open", doneOn: done ? nz(done.ev_date).slice(0, 10) : undefined, why, strip: rule.strip });
