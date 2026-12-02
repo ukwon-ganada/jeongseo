@@ -85,12 +85,6 @@ main{max-width:880px;margin:0 auto;padding:12px 16px 32px}
 .card{background:var(--surface);border-radius:var(--radius);box-shadow:var(--shadow);overflow:hidden;margin-bottom:12px}
 .card-h{display:flex;align-items:center;justify-content:space-between;padding:14px 16px 6px;font-size:13px;font-weight:600;color:var(--muted)}
 .hbtns{flex:none;display:flex;gap:6px;position:relative}.hbtns label.btn-ghost{cursor:pointer}
-.smspop{position:absolute;right:0;top:calc(100% + 6px);z-index:8;display:flex;align-items:center;gap:6px;width:max-content;white-space:nowrap;padding:8px;background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:0 6px 20px rgba(0,0,0,.12)}
-.smsmenu{flex-direction:column;align-items:stretch;gap:2px;padding:4px;min-width:136px}
-.smsmenu button{display:flex;align-items:center;gap:8px;border:0;background:none;border-radius:7px;padding:8px 12px;font:inherit;font-size:13px;color:var(--ink);text-align:left;cursor:pointer}
-.smsmenu button:hover,.smsmenu button:focus-visible{background:var(--line2);outline:none}
-.smsmenu svg{width:15px;height:15px;flex:none;color:var(--muted)}
-.smspop input{width:150px;border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:14px;background:var(--surface);color:var(--ink)}
 .imp-b{padding:12px 16px 16px}.imp-b .s{font-size:13px;color:var(--muted);line-height:1.5;margin-bottom:8px}
 .tled{padding:4px 16px 14px}.tle-h .s{font-size:13px;color:var(--muted);padding:12px 0}
 .tle{display:grid;grid-template-columns:132px 58px 1fr auto;gap:6px;align-items:center;padding:8px 0;border-top:1px solid var(--line2)}
@@ -271,6 +265,26 @@ html.fv-on,html.fv-on body{overflow:hidden}
 .meta{font-size:12px;color:var(--muted);padding:0 2px 10px}
 
 /* 사건 정보 */
+/* [일정 / 문자] 화면: PC는 두 칸 좌우, 휴대폰은 일정만 */
+.ss-grid{display:grid;gap:12px}
+.ss-grid .card{margin:0}
+@media (min-width:900px){.ss-grid.two{grid-template-columns:1fr 1fr;align-items:stretch}.ss-grid.two .card{display:flex;flex-direction:column}.ss-grid.two .fr.memo{flex:1}.ss-grid.two .fr.memo textarea{height:100%}}
+.ss-h{display:flex;align-items:center;justify-content:space-between;padding:10px 16px;border-bottom:1px solid var(--line2);min-height:54px}
+.ss-h .t{display:flex;align-items:center;gap:8px;font-size:15px;font-weight:700;color:var(--ink)}
+.ss-h .t svg{width:18px;height:18px;color:var(--accent-ink)}
+.go{border:0;background:var(--accent);color:#fff;border-radius:8px;padding:7px 14px;font-size:13px;font-weight:700}
+.go:disabled{opacity:.6}
+.ss-h+.fr{border-top:0}
+.sw{padding:12px 16px 0}
+.sw .seg{margin:0}
+.sw .seg button{display:flex;align-items:center;justify-content:center;gap:6px;font-size:14px;padding:8px}
+.sw .seg button svg{width:15px;height:15px}
+.sw .seg button[aria-current="true"]{background:var(--ink);color:var(--surface);font-weight:600}
+.sw+.fr{border-top:0}
+.bub{display:block;margin:0 16px 16px;flex:1;min-height:300px;width:calc(100% - 32px);border:0;outline:none;resize:none;background:var(--line2);border-radius:12px;padding:14px 16px;font-size:14px;line-height:1.65;color:var(--ink)}
+.bub:focus{box-shadow:0 0 0 2px var(--accent)}
+.ss-c .fr input,.ss-f .fr input,.ss-f .fr select{height:42px}
+.fr select{font:inherit;color:inherit;letter-spacing:inherit}
 .fr{display:grid;grid-template-columns:96px 1fr auto;gap:10px;align-items:center;padding:12px 16px;border-top:1px solid var(--line2);min-height:48px}
 .card-h+.fr{border-top:0}
 .fr .l{font-size:14px;color:var(--muted)}
@@ -374,7 +388,6 @@ html.fv-on,html.fv-on body{overflow:hidden}
         <button class="btn-ghost" id="tlref" hidden>갱신</button>
         <label class="btn-ghost" id="impbtn" hidden>대화 파일<input type="file" accept=".txt,text/plain" id="impfile" hidden></label>
         <button class="btn-ghost" id="tledit" hidden>수정</button>
-        <button class="btn-ghost" id="smsbtn" hidden>문자</button>
         <button class="btn-ghost" id="switch" hidden>사건 바꾸기</button>
       </div>
     </div>
@@ -486,7 +499,7 @@ function smsTo(){ var f=(data.info&&data.info.fields)||{}; return String(f.clien
 function smsCourtNo(){ var c=String(data.caseNo||'').replace(/\s/g,''); return /^\d{2,4}[가-힣]{1,4}\d+$/.test(c) && !/형제|내사|진정/.test(c); }
 // pay: 인지·송달료 문자(undefined면 기일·조사일정 문자). null이면 내용 없이 연다
 function smsUrl(toIn, ov, pay){
-  if((view!=='hearing' && view!=='dates') || sub.scope==='all' || !data || data.roomOnly) return '';
+  if((view!=='hearing' && view!=='dates' && view!=='sched') || sub.scope==='all' || !data || data.roomOnly) return '';
   if(/Android|iPhone|iPad|iPod/i.test(navigator.userAgent||'')) return '';
   var to=toIn!=null ? String(toIn).replace(/\D/g,'') : smsTo();
   var lw=Number(data.lNum) > 0 && !!data.caseNo;
@@ -561,59 +574,49 @@ function planOverride(p){
   var loc=String(p.location||''), room=par || loc.replace(/^\S*법원(\s+\S*지원)?\s*/,'');
   return {d:p.date, tm:p.time||'', kind:(desc.match(/[가-힣]*기일/)||['기일'])[0], court:loc, room:room};
 }
-var smsKind='';
-function smsOpen(to){
-  if(smsKind==='pay'){
-    var pw=window.open('about:blank', 'lw_sms', 'width=1280,height=900'), pbase=smsUrl(to, null, null);
-    if(!pw || !pbase) return;
-    api({action:'pay', room:ctx.room||'', 'case':data.caseNo}).then(function(j){
-      if(j && j.pay) pw.location=smsUrl(to, null, j.pay) || pbase;
-      else { pw.location=pbase; toast((j&&j.why)||'납부 안내 사진을 읽지 못했습니다'); }
-    }).catch(function(){ pw.location=pbase; });
-    return;
-  }
-  var w=window.open('about:blank', 'lw_sms', 'width=1280,height=900'), base=smsUrl(to);
-  if(!w || !base) return;
-  if(smsInv() || !(Number(data.lNum) > 0)){ w.location=base; return; }
-  api({action:'sched', room:ctx.room||'', 'case':data.caseNo}).then(function(j){
-    var ov=planOverride(j && j.plan); w.location = ov ? (smsUrl(to, ov) || base) : base;
-  }).catch(function(){ w.location=base; });
-}
-// [문자]: 보낼 수 있는 문자가 둘이면 고르게(기일·조사일정 / 인지·송달료), 하나면 바로
+// ── [일정 / 문자] 화면의 문자 칸 (2026-12-02 석원: 기일·기한 탭 [문자]를 메뉴 [일정 / 문자]로 옮김, PC만) ──
+// 보낼 수 있는 문자: 기일(수사면 조사일정) / 인지·송달료
 function smsKinds(){ var k=[]; if(smsUrl()) k.push(['hr', smsInv()?'조사일정':'기일']); if(smsUrl(null, null, null)) k.push(['pay','인지·송달료']); return k; }
-function smsPick(k){
-  var p=$('#smspop'); if(p) p.remove();
-  smsKind=k;
-  // 의뢰인 번호가 없으면 여기서 한 번 받아 사건정보에 저장하고 연다(2026-11-25 석원). 비워 두면 받는번호 빈 칸으로 연다
-  if(smsTo().length<9 && Number(data.lNum)){ smsAsk(); return; }
-  smsOpen();
+var SMS={kind:'', ov:null, pay:undefined, txt:{}};
+var SMS_IC={hr:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg>',
+  pay:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="13" rx="2"/><path d="M2 10h20M6 15h4"/></svg>'};
+function fmtTel(no){ return no.length===11 ? no.replace(/(\d{3})(\d{4})(\d{4})/,'$1-$2-$3') : no.length===10 ? no.replace(/(\d{2,3})(\d{3,4})(\d{4})/,'$1-$2-$3') : no; }
+function smsCard(ks){
+  var to=smsTo();
+  return '<div class="card ss-c" id="smsc"><div class="ss-h"><span class="t"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>문자</span><button class="go" id="smsopen">문자 창 열기</button></div>'+
+    (ks.length>1 ? '<div class="sw"><div class="seg">'+ks.map(function(k){ return '<button data-smsk="'+k[0]+'" aria-current="false">'+SMS_IC[k[0]]+esc(k[1])+'</button>'; }).join('')+'</div></div>' : '')+
+    '<div class="fr ss-to"><span class="l">받는 번호</span><div style="grid-column:2/4"><input id="smsno" inputmode="tel" placeholder="010-0000-0000" autocomplete="off" value="'+esc(fmtTel(to))+'"></div></div>'+
+    '<textarea class="bub" id="smsmsg" spellcheck="false"></textarea></div>';
 }
-function smsChoose(){
-  var old=$('#smspop'); if(old){ old.remove(); return; }
-  var ks=smsKinds(); if(!ks.length) return;
-  if(ks.length===1){ smsPick(ks[0][0]); return; }
-  var d=document.createElement('div'); d.className='smspop smsmenu'; d.id='smspop';
-  var ic={hr:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg>',
-    pay:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="13" rx="2"/><path d="M2 10h20M6 15h4"/></svg>'};
-  d.innerHTML=ks.map(function(k){ return '<button data-sk="'+k[0]+'">'+ic[k[0]]+k[1]+'</button>'; }).join('');
-  d.addEventListener('keydown', function(e){ if(e.key==='Escape') d.remove(); });
-  $('.hbtns').appendChild(d);
+function smsTab(k){
+  var m=$('#smsmsg'); if(!m) return;
+  if(SMS.kind) SMS.txt[SMS.kind]=m.value;
+  SMS.kind=k;
+  document.querySelectorAll('#smsc [data-smsk]').forEach(function(b){ b.setAttribute('aria-current', String(b.dataset.smsk===k)); });
+  if(SMS.txt[k]!=null){ m.value=SMS.txt[k]; return; }
+  if(k==='hr'){ m.value=SMS.txt.hr=smsInv() ? invMsg() : smsMsg(SMS.ov); return; }
+  // 인지·송달료: 방에 올라온 가상계좌 사진을 서버가 읽어 채운다(처음 고를 때 한 번)
+  m.value=''; m.disabled=true;
+  api({action:'pay', room:ctx.room||'', 'case':data.caseNo}).then(function(j){
+    SMS.pay=(j && j.pay) || null; if(!SMS.pay) toast((j&&j.why)||'납부 안내 사진을 읽지 못했습니다');
+  }).catch(function(){ SMS.pay=null; }).then(function(){
+    SMS.txt.pay=SMS.pay ? payMsg(SMS.pay) : '';
+    m.disabled=false; if(SMS.kind==='pay') m.value=SMS.txt.pay;
+  });
 }
-function smsAsk(){
-  var old=$('#smspop'); if(old){ old.remove(); return; }
-  var d=document.createElement('div'); d.className='smspop'; d.id='smspop';
-  d.innerHTML='<input id="smsno" inputmode="tel" placeholder="010-0000-0000" autocomplete="off"><button class="btn-ghost" id="smsgo">열기</button>';
-  $('.hbtns').appendChild(d); var i=$('#smsno'); i.focus();
-  i.addEventListener('keydown', function(e){ if(e.key==='Enter') smsGo(); if(e.key==='Escape') d.remove(); });
-}
-function smsGo(){
-  var i=$('#smsno'); if(!i) return; var raw=i.value.trim(), no=raw.replace(/\D/g,'');
-  var u=smsKind==='pay' ? smsUrl(no.length>=9?no:'', null, null) : smsUrl(no.length>=9?no:''); $('#smspop').remove(); if(!u) return;
-  smsOpen(no.length>=9?no:'');
-  if(no.length<9) return;
-  var ln=data.lNum, fmt=no.length===11?no.replace(/(\d{3})(\d{4})(\d{4})/,'$1-$2-$3'):raw;
-  api({action:'save_info', lNum:ln, fields:{client_phone:fmt}}).then(function(j){
-    if(data.lNum===ln && j.fields) data.info=Object.assign({}, data.info, {fields:j.fields, saved:true, updatedBy:j.updatedBy, updatedAt:j.updatedAt});
+function smsSend(b){
+  var m=$('#smsmsg'), i=$('#smsno'); if(!m || !i || m.disabled) return;
+  var raw=i.value.trim(), no=raw.replace(/\D/g,''), to=no.length>=9?no:'';
+  var u=SMS.kind==='pay' ? smsUrl(to, null, null) : smsUrl(to, SMS.ov);
+  if(!u) return;
+  // 화면에서 고친 문구로 연다
+  u=u.replace(/&msg=[^&]*$/,'')+(m.value.trim()?'&msg='+encodeURIComponent(m.value):'');
+  window.open(u, 'lw_sms', 'width=1280,height=900');
+  // 사건정보에 의뢰인 번호가 없거나 달라졌으면 저장해 다음부터 채운다(2026-11-25 석원)
+  if(!to || to===smsTo() || !(Number(data.lNum)>0)) return;
+  var ln=data.lNum;
+  api({action:'save_info', lNum:ln, fields:{client_phone:fmtTel(no)||raw}}).then(function(j){
+    if(data && data.lNum===ln && j.fields) data.info=Object.assign({}, data.info, {fields:j.fields, saved:true, updatedBy:j.updatedBy, updatedAt:j.updatedAt});
   }).catch(function(e){ toast('전화번호 저장 실패: '+((e&&e.message)||e)); });
 }
 function telHref(v){ var n=String(v||'').replace(/[^\d+]/g,''); return n.length>=7 ? 'tel:'+n : ''; }
@@ -1135,13 +1138,11 @@ function tlRefresh(btn){
   }).catch(function(e){ toast('갱신 실패: '+((e&&e.message)||e)); }).then(function(){ btn.disabled=false; btn.textContent='갱신'; });
 }
 document.addEventListener('click', function(e){
-  var sp=$('#smspop'); if(sp && !e.target.closest('#smspop') && !e.target.closest('#smsbtn')) sp.remove();
   var b=e.target.closest('button'); if(!b) return;
   if(b.id==='tledit'){ if(tl.on) return; tlOpen(); window.scrollTo(0,0); }
   if(b.id==='tlref') tlRefresh(b);
-  if(b.id==='smsbtn') smsChoose();
-  if(b.dataset.sk) smsPick(b.dataset.sk);
-  if(b.id==='smsgo') smsGo();
+  if(b.dataset.smsk) smsTab(b.dataset.smsk);
+  if(b.id==='smsopen') smsSend(b);
   if(b.id==='tlcancel'){ tl.on=false; render(); }
   if(b.id==='tlsave') tlSave(b);
   if(b.id==='tlreset') tlReset(b);
@@ -1211,7 +1212,6 @@ function render(){
   var canTl = view==='timeline' && sub.tv!=='lw' && !!data.lNum;
   $('#impbtn').hidden = !canTl || tl.on; $('#tledit').hidden = !canTl || tl.on;
   $('#tlref').hidden = !canTl || tl.on || !(Number(data.lNum) < 0);
-  $('#smsbtn').hidden = !smsKinds().length; if($('#smsbtn').hidden && $('#smspop')) $('#smspop').remove();
   $('#main').innerHTML = (VIEWS[view]||VIEWS.timeline)();
 }
 document.addEventListener('click', function(e){
@@ -1428,45 +1428,70 @@ document.addEventListener('click', function(e){
   }
 });
 
-// ── 메뉴 [일정] (?view=sched): 이 방 기일로 채운 웍스 캘린더 입력 창으로 바로 넘어간다 (2026-11-25) ──
+// ── 메뉴 [일정 / 문자] (?view=sched): 이 방 기일로 채운 일정 양식([저장] → 캘린더) + PC는 문자 칸 (2026-11-25, 2026-12-02 문자 합침) ──
 function addHour(t){ var a=(t||'09:00').split(':'); var h=Math.min(+a[0]+1,23); return (h<10?'0':'')+h+':'+a[1]; }
 var SCHED_LAWYERS=['서고은','이예나','박종덕','강현구'];
-function schedForm(p, k){
+var WORKS_CAL='https://calendar.worksmobile.com/';
+var SCHED_SVG='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18M12 13v5M9.5 15.5h5"/></svg>';
+function schedCard(p){
   var st=p.time||'09:00', law='서고은'; // 석원 2026-11-25: 모두 서고은 캘린더
   var opts=SCHED_LAWYERS.indexOf(law)<0 ? [law].concat(SCHED_LAWYERS) : SCHED_LAWYERS;
-  var row=function(l,h){ return '<div class="fr"><span class="l">'+l+'</span><div style="grid-column:2/4">'+h+'</div></div>'; };
-  message('일정','', '<div class="card editing" id="schedc"><div class="card-h"><span>새 일정</span><span class="hb"><button class="edit-btn" id="schedsave">저장</button></span></div>'+
+  var row=function(l,h,c){ return '<div class="fr'+(c?' '+c:'')+'"><span class="l">'+l+'</span><div style="grid-column:2/4">'+h+'</div></div>'; };
+  return '<div class="card ss-f" id="schedc"><div class="ss-h"><span class="t">'+SCHED_SVG+'일정</span><button class="go" id="schedsave">저장</button></div>'+
     row('제목','<input id="s_sum" value="'+esc(p.summary||'')+'">')+
     row('날짜','<input id="s_date" type="date" value="'+esc(p.date||'')+'">')+
     row('시간','<div style="display:flex;gap:8px;align-items:center"><input id="s_st" type="time" style="flex:1;min-width:0" value="'+esc(st)+'"><span>~</span><input id="s_en" type="time" style="flex:1;min-width:0" value="'+esc(addHour(st))+'"></div>')+
     row('장소','<input id="s_loc" value="'+esc(p.location||'')+'">')+
     row('캘린더','<select id="s_law">'+opts.map(function(n){ return '<option'+(n===law?' selected':'')+'>'+esc(n)+'</option>'; }).join('')+'</select>')+
-    row('메모','<textarea id="s_desc">'+esc(p.description||'')+'</textarea>')+'</div>');
+    row('메모','<textarea id="s_desc">'+esc(p.description||'')+'</textarea>','memo')+'</div>';
+}
+function schedBind(k){
   $('#s_st').onchange=function(){ $('#s_en').value=addHour(this.value); };
   var b=$('#schedsave');
   b.onclick=function(){
     if(b.disabled) return; b.disabled=true; b.textContent='저장 중…';
+    // 저장 뒤 웍스 캘린더로 넘어가 들어갔는지 본다(석원 2026-12-02). 창은 누를 때 미리 열어야 막히지 않는다. 웍스 웹 캘린더는 휴대폰에서 안 열려 PC만
+    var cw=/Android|iPhone|iPad|iPod/i.test(navigator.userAgent||'') ? null : window.open('about:blank', 'works_cal');
+    var fail=function(t){ if(cw) try{ cw.close(); }catch(_){} toast(t); b.disabled=false; b.textContent='저장'; };
     var ev={summary:$('#s_sum').value, date:$('#s_date').value, start:$('#s_st').value, end:$('#s_en').value, location:$('#s_loc').value, lawyer:$('#s_law').value, description:$('#s_desc').value};
     api({action:'sched-save', room:k.room||'', event:ev}).then(function(j){
-      if(j.ok){ message('일정','', emptySt('캘린더에 넣었습니다', '<div>'+esc(ev.lawyer+' · '+ev.summary)+'</div>')); return; }
-      toast(j.why||'캘린더에 넣지 못했습니다'); b.disabled=false; b.textContent='저장';
-    }).catch(function(e){ toast('캘린더에 넣지 못했습니다'); b.disabled=false; b.textContent='저장'; });
+      if(!j.ok) return fail(j.why||'캘린더에 넣지 못했습니다');
+      b.textContent='저장됨'; toast('캘린더에 넣었습니다 · '+ev.lawyer);
+      if(cw) cw.location=WORKS_CAL;
+    }).catch(function(){ fail('캘린더에 넣지 못했습니다'); });
   };
 }
 function openSched(inClient){
-  // 웍스 캘린더 입력 화면은 휴대폰에서 열리지 않음 → 휴대폰은 이 화면에서 확인·고친 뒤 [저장]하면 변호사 캘린더에 들어감(석원 2026-11-25)
-  message('일정','', '<div class="empty-st">일정 입력 창을 여는 중…</div>');
+  // 웍스 캘린더 입력 화면은 휴대폰에서 열리지 않음 → 이 화면에서 확인·고친 뒤 [저장]하면 캘린더에 들어감(석원 2026-11-25, PC도 2026-12-02)
+  var pc=!/Android|iPhone|iPad|iPod/i.test(navigator.userAgent||''), T=pc?'일정 / 문자':'일정';
+  message(T,'', '<div class="empty-st">불러오는 중…</div>');
   var pKey = ctx.room ? Promise.resolve({room:ctx.room}) : ctx.caseParam ? Promise.resolve({'case':ctx.caseParam}) :
     !inClient ? api({action:'locate'}).then(function(j){ return j.room ? {room:j.room} : j['case'] ? {'case':j['case']} : null; }) : Promise.resolve(null);
   return pKey.then(function(k){
-    if(!k) return message('일정','', emptySt('이 방을 찾지 못했습니다'));
-    return api({action:'sched', room:k.room||'', 'case':k['case']||''}).then(function(j){
-      // 2026-12-02 웍스 입력 창이 주소로 열면 [저장]에서 "일시적인 오류" → PC도 이 화면 [저장]으로 도우미가 직접 넣는다
-      if(j.plan) return schedForm(j.plan, k);
-      if(j.url){ location.replace(j.url); return; }
-      message('일정','', emptySt(esc(j.why||'일정을 만들지 못했습니다')));
+    if(!k) return message(T,'', emptySt('이 방을 찾지 못했습니다'));
+    // 문자 칸(PC만)은 사건 자료(의뢰인·기일)가 있어야 채울 수 있다. 휴대폰은 일정만(석원 2026-12-02)
+    var pCase = pc ? loadCase(k).catch(function(){ return null; }) : Promise.resolve(null);
+    return Promise.all([api({action:'sched', room:k.room||'', 'case':k['case']||''}), pCase]).then(function(r){
+      var j=r[0], d=r[1];
+      if(d && d.caseNo && !d.hold && !d.unpaired && !d.notfound){
+        data=d; if(k.room) ctx.room=k.room;
+        $('#title').textContent=d.dispNo || d.caseNo;
+        $('#sub').textContent=[d.title, d.court].filter(Boolean).join(' · ');
+      }
+      var ks=data ? smsKinds() : [];
+      if(!j.plan && !ks.length){
+        if(j.url){ location.replace(j.url); return; }
+        return message(T,'', emptySt(esc(j.why||'일정을 만들지 못했습니다')));
+      }
+      var two=!!(j.plan && ks.length);
+      $('#main').innerHTML='<div class="ss-grid'+(two?' two':'')+'">'+(j.plan?schedCard(j.plan):'')+(ks.length?smsCard(ks):'')+'</div>';
+      if(j.plan) schedBind(k);
+      if(ks.length){
+        SMS={kind:'', ov:(smsInv() || !(Number(data.lNum)>0)) ? null : planOverride(j.plan), pay:undefined, txt:{}};
+        smsTab(ks[0][0]);
+      }
     });
-  }).catch(function(e){ message('일정','', emptySt('일정 입력 창을 열지 못했습니다', esc((e&&e.message)||e))); });
+  }).catch(function(e){ message(T,'', emptySt('열지 못했습니다', esc((e&&e.message)||e))); });
 }
 
 // ── WOFF 시작 ─────────────────────────────────────────
