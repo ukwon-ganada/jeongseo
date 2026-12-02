@@ -1455,14 +1455,14 @@ function schedForm(p, k){
 }
 function openSched(inClient){
   // 웍스 캘린더 입력 화면은 휴대폰에서 열리지 않음 → 휴대폰은 이 화면에서 확인·고친 뒤 [저장]하면 변호사 캘린더에 들어감(석원 2026-11-25)
-  var mobile=/Android|iPhone|iPad|iPod/i.test(navigator.userAgent||'');
   message('일정','', '<div class="empty-st">일정 입력 창을 여는 중…</div>');
   var pKey = ctx.room ? Promise.resolve({room:ctx.room}) : ctx.caseParam ? Promise.resolve({'case':ctx.caseParam}) :
     !inClient ? api({action:'locate'}).then(function(j){ return j.room ? {room:j.room} : j['case'] ? {'case':j['case']} : null; }) : Promise.resolve(null);
   return pKey.then(function(k){
     if(!k) return message('일정','', emptySt('이 방을 찾지 못했습니다'));
     return api({action:'sched', room:k.room||'', 'case':k['case']||''}).then(function(j){
-      if(j.url && mobile && j.plan) return schedForm(j.plan, k);
+      // 2026-12-02 웍스 입력 창이 주소로 열면 [저장]에서 "일시적인 오류" → PC도 이 화면 [저장]으로 도우미가 직접 넣는다
+      if(j.plan) return schedForm(j.plan, k);
       if(j.url){ location.replace(j.url); return; }
       message('일정','', emptySt(esc(j.why||'일정을 만들지 못했습니다')));
     });
