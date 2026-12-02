@@ -85,7 +85,11 @@ main{max-width:880px;margin:0 auto;padding:12px 16px 32px}
 .card{background:var(--surface);border-radius:var(--radius);box-shadow:var(--shadow);overflow:hidden;margin-bottom:12px}
 .card-h{display:flex;align-items:center;justify-content:space-between;padding:14px 16px 6px;font-size:13px;font-weight:600;color:var(--muted)}
 .hbtns{flex:none;display:flex;gap:6px;position:relative}.hbtns label.btn-ghost{cursor:pointer}
-.smspop{position:absolute;right:0;top:calc(100% + 6px);z-index:8;display:flex;gap:6px;padding:8px;background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:0 6px 20px rgba(0,0,0,.12)}
+.smspop{position:absolute;right:0;top:calc(100% + 6px);z-index:8;display:flex;align-items:center;gap:6px;width:max-content;white-space:nowrap;padding:8px;background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:0 6px 20px rgba(0,0,0,.12)}
+.smsmenu{flex-direction:column;align-items:stretch;gap:2px;padding:4px;min-width:136px}
+.smsmenu button{display:flex;align-items:center;gap:8px;border:0;background:none;border-radius:7px;padding:8px 12px;font:inherit;font-size:13px;color:var(--ink);text-align:left;cursor:pointer}
+.smsmenu button:hover,.smsmenu button:focus-visible{background:var(--line2);outline:none}
+.smsmenu svg{width:15px;height:15px;flex:none;color:var(--muted)}
 .smspop input{width:150px;border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:14px;background:var(--surface);color:var(--ink)}
 .imp-b{padding:12px 16px 16px}.imp-b .s{font-size:13px;color:var(--muted);line-height:1.5;margin-bottom:8px}
 .tled{padding:4px 16px 14px}.tle-h .s{font-size:13px;color:var(--muted);padding:12px 0}
@@ -588,8 +592,11 @@ function smsChoose(){
   var old=$('#smspop'); if(old){ old.remove(); return; }
   var ks=smsKinds(); if(!ks.length) return;
   if(ks.length===1){ smsPick(ks[0][0]); return; }
-  var d=document.createElement('div'); d.className='smspop'; d.id='smspop';
-  d.innerHTML=ks.map(function(k){ return '<button class="btn-ghost" data-sk="'+k[0]+'">'+k[1]+'</button>'; }).join('');
+  var d=document.createElement('div'); d.className='smspop smsmenu'; d.id='smspop';
+  var ic={hr:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg>',
+    pay:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="13" rx="2"/><path d="M2 10h20M6 15h4"/></svg>'};
+  d.innerHTML=ks.map(function(k){ return '<button data-sk="'+k[0]+'">'+ic[k[0]]+k[1]+'</button>'; }).join('');
+  d.addEventListener('keydown', function(e){ if(e.key==='Escape') d.remove(); });
   $('.hbtns').appendChild(d);
 }
 function smsAsk(){
@@ -1128,6 +1135,7 @@ function tlRefresh(btn){
   }).catch(function(e){ toast('갱신 실패: '+((e&&e.message)||e)); }).then(function(){ btn.disabled=false; btn.textContent='갱신'; });
 }
 document.addEventListener('click', function(e){
+  var sp=$('#smspop'); if(sp && !e.target.closest('#smspop') && !e.target.closest('#smsbtn')) sp.remove();
   var b=e.target.closest('button'); if(!b) return;
   if(b.id==='tledit'){ if(tl.on) return; tlOpen(); window.scrollTo(0,0); }
   if(b.id==='tlref') tlRefresh(b);
