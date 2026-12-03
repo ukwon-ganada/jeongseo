@@ -1472,6 +1472,18 @@ function openSched(inClient){
     // 문자 칸(PC만)은 사건 자료(의뢰인·기일)가 있어야 채울 수 있다. 휴대폰은 일정만(석원 2026-12-02)
     var pCase = pc ? loadCase(k).catch(function(){ return null; }) : Promise.resolve(null);
     return Promise.all([api({action:'sched', room:k.room||'', 'case':k['case']||''}), pCase]).then(function(r){
+      // 한 방에 사건이 둘 이상이면 일정 칸의 기일이 다른 사건 것일 수 있다(2026-12-03 이현승 방: 화면은 2025머15798, 기일은 2025가소1601).
+      // 그럴 땐 문자도 그 사건(로웨어 번호·기일)으로 채운다. 의뢰인 이름·번호가 그 사건에 없으면 방 사건 것을 쓴다
+      var pc2=String((r[0]&&r[0].plan&&r[0].plan.description)||'').match(/^\s*(\d{2,4}[가-힣]{1,4}\d+)/), d0=r[1];
+      if(!pc || !pc2 || !d0 || !d0.caseNo || cnk(pc2[1])===cnk(d0.caseNo)) return r;
+      return loadCase({'case':pc2[1]}).then(function(d2){
+        if(!d2 || !d2.caseNo || cnk(d2.caseNo)!==cnk(pc2[1])) return r;
+        var f0=(d0.info&&d0.info.fields)||{}, f2=(d2.info&&d2.info.fields)||{}, f=Object.assign({}, f2);
+        ['client_name','client_phone'].forEach(function(n){ if(!String(f[n]||'').trim() && f0[n]) f[n]=f0[n]; });
+        d2.info=Object.assign({}, d2.info, {fields:f});
+        return [r[0], d2];
+      }).catch(function(){ return r; });
+    }).then(function(r){
       var j=r[0], d=r[1];
       if(d && d.caseNo && !d.hold && !d.unpaired && !d.notfound){
         data=d; if(k.room) ctx.room=k.room;
