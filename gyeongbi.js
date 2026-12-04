@@ -59,7 +59,7 @@
       '#' + ROOT + '{position:fixed;inset:0;z-index:9000;background:#f4f3f0;color:#111;display:none;flex-direction:column;font-family:"Noto Sans KR",var(--font,-apple-system,"Malgun Gothic",sans-serif);}',
       '#' + ROOT + '.open{display:flex;}',
       '.gb-head{display:flex;align-items:center;gap:22px;padding:14px 28px;background:#fff;border-bottom:1px solid #e6e4df;flex-wrap:wrap;}',
-      '.gb-brand{display:flex;align-items:center;gap:9px;font-size:17px;font-weight:800;}',
+      '.gb-brand{display:flex;align-items:center;gap:9px;font-size:17px;font-weight:800;cursor:pointer;background:none;border:0;padding:0;color:inherit;font-family:inherit;}',
       '.gb-nav{display:flex;gap:4px;padding:4px;border-radius:12px;background:#f1f0ec;overflow-x:auto;}',
       '.gb-nav button{border:0;background:transparent;padding:8px 14px;border-radius:9px;color:#6b6860;font:600 13.5px inherit;font-family:inherit;cursor:pointer;white-space:nowrap;display:flex;align-items:center;gap:6px;}',
       '.gb-nav button.on{background:#fff;color:#111;font-weight:700;box-shadow:0 1px 2px rgba(0,0,0,.08);}',
@@ -135,7 +135,7 @@
     injectStyle();
     if (document.getElementById(ROOT)) return;
     var d = document.createElement('div'); d.id = ROOT;
-    d.innerHTML = '<div class="gb-head"><div class="gb-brand">' + ICON + '경비정산</div><nav class="gb-nav" id="gb-nav"></nav>' +
+    d.innerHTML = '<div class="gb-head"><button type="button" class="gb-brand" data-act="home" title="새로고침 · 첫 화면">' + ICON + '경비정산</button><nav class="gb-nav" id="gb-nav"></nav>' +
       '<span class="gb-who" id="gb-who"></span><button class="gb-x" data-act="close" aria-label="닫기">✕</button></div>' +
       '<div class="gb-body" id="gb-body"></div><div id="gb-toast"></div><div id="gb-zoom" data-act="unzoom"></div>';
     document.body.appendChild(d);
@@ -601,6 +601,11 @@
     var act = el.getAttribute('data-act'), id = Number(el.getAttribute('data-id'));
     if (act !== 'zoom' && act !== 'unzoom' && el.tagName === 'A') e.preventDefault();
     if (act === 'close') return window.closeExpense();
+    if (act === 'home') {   // 제목 누르면 새로 불러와 첫 화면(확인 대기)으로
+      S.tab = 'wait'; S.sel = null;
+      client().auth.getSession().then(function (r) { if (!r.data.session) return renderLogin(); return load(); });
+      return;
+    }
     if (act === 'logout') { client().auth.signOut().then(function () { S.claims = []; renderLogin(); }); return; }
     if (act === 'tab') { S.tab = el.getAttribute('data-tab'); S.sel = null; return render(); }
     if (act === 'pick') { S.sel = id; document.querySelectorAll('.gb-row.sel').forEach(function (r) { r.classList.remove('sel'); }); el.classList.add('sel'); document.getElementById('gb-side').innerHTML = sideHtml(S.claims.find(function (c) { return c.id === id; })); loadPreview(id); return; }
