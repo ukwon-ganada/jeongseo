@@ -10,6 +10,7 @@
 //  → 사이트 '경비정산'(gyeongbi.js)에서 회계 계정이 확인·승인·이체·세무사 자료
 //
 //  방에서 쓰는 말:  "이름 홍길동" · "내 내역" · "취소"(방금 올린 건) · "앞 건에 추가"(방금 사진을 앞 건 증빙으로)
+//  직원 방(법인현금): lw_settings.expense_cash_channel_id. 방에서 '직원 경비방 지정'. 이 방 영수증은 모두 법인현금(이체 없음, 세무 증빙만) (12/4 석원)
 //  경비 방 찾기: lw_settings.expense_channel_id. 비어 있으면 봇이 제목이 '경비'로 시작하는 방에
 //               초대될 때 자동으로 채움. (또는 그 방에서 "경비방 지정")
 //  영수증 내용·이름은 로그에 남기지 않는다.
@@ -46,7 +47,7 @@ const enc = encodeURIComponent;
 
 // ── 경비 방 번호 (1분 기억) ─────────────────────────────────────────────────
 let chCache: { v: string; until: number } | null = null;
-export function _resetExpenseCache() { chCache = null; }
+export function _resetExpenseCache() { chCache = null; cashCache = null; }
 
 export async function expenseChannel(env: FileEnv, fetcher: typeof fetch = fetch): Promise<string> {
   if (chCache && chCache.until > Date.now()) return chCache.v;
@@ -55,6 +56,16 @@ export async function expenseChannel(env: FileEnv, fetcher: typeof fetch = fetch
   chCache = { v, until: Date.now() + 60e3 };
   return v;
 }
+
+let cashCache: { v: string; until: number } | null = null;
+export async function cashChannel(env: FileEnv, fetcher: typeof fetch = fetch): Promise<string> {
+  if (cashCache && cashCache.until > Date.now()) return cashCache.v;
+  const r = await rows(await rest(env, "lw_settings?select=value&key=eq.expense_cash_channel_id", {}, fetcher).catch(() => new Response("[]")));
+  const v = String(r[0]?.value || "").trim();
+  cashCache = { v, until: Date.now() + 60e3 };
+  return v;
+}
+const CASH_ROOM_CMD = /^\s*(직원|법인\s*현금|시재)\s*(경비|비용)?\s*방\s*지정\s*$/;
 
 // 방 제목이 '경비'로 시작하고 사건번호가 없으면 경비 방 ("경비", "경비정산", "[정서] 경비" 등)
 export function isExpenseTitle(t: string): boolean {
@@ -76,7 +87,20 @@ export async function isExpenseRoom(env: FileEnv, ev: any, botId: string, fetche
   const ch = String(ev?.source?.channelId || "");
   if (!ch) return false;
   const cur = await expenseChannel(env, fetcher);
-  if (cur) return cur === ch;
+  if (cur === ch) return true;
+  const cash = await cashChannel(env, fetcher);
+  if (cash === ch) return true;
+  if (ev?.type === "message" && ev?.content?.type === "text" && CASH_ROOM_CMD.test(String(ev?.content?.text || ""))) {
+    const r = await rest(env, "lw_settings?on_conflict=key", {
+      method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+      body: JSON.stringify({ key: "expense_cash_channel_id", value: ch }),
+    }, fetcher);
+    await r.body?.cancel();
+    cashCache = { v: ch, until: Date.now() + 60e3 };
+    console.log("expense cash room set");
+    return true;
+  }
+  if (cur) return false;
   const joined = ev?.type === "join" || ev?.type === "joined";
   const say = ev?.type === "message" && ev?.content?.type === "text" && /^\s*경비\s*방\s*지정\s*$/.test(String(ev?.content?.text || ""));
   if (!joined && !say) return false;
@@ -133,7 +157,7 @@ export function parseMemo(text: string): Memo {
 
 // ── 세무 기준 표시 ──────────────────────────────────────────────────────────
 export type Claim = {
-  id?: number; amount?: number | null; spent_on?: string | null; account?: string | null; pay_method?: string | null;
+  id?: number; channel_id?: string | null; amount?: number | null; spent_on?: string | null; account?: string | null; pay_method?: string | null;
   evidence_type?: string | null; status?: string; memo?: string | null; merchant?: string | null; case_no?: string | null;
   warnings?: string[]; works_user_id?: string; created_at?: string;
 };
@@ -198,16 +222,9 @@ function toBase64(bytes: Uint8Array): string {
 }
 
 // 법인카드는 새마을금고 카드 하나뿐(12/4 석원). 그 밖의 카드 = 개인카드, 현금 = 개인현금, 모르면 물어봄
-// 법원·검찰·등기소 등에 낸 비용(열람복사·인지·송달료 등), 카드로 낸 게 아니면
-export function isCourtCost(o?: Partial<Ocr> | null): boolean {
-  if (!o) return false;
-  const txt = `${o.merchant || ""} ${o.items || ""}`;
-  return o.evidence_type === "공공기관 영수증" || /법원|검찰|등기소|경찰|구치소|교도소|헌법재판소|열람|복사|인지|송달/.test(txt);
-}
 export function payFromOcr(o?: Partial<Ocr> | null): string {
   if (!o) return "";
   if (o.paid_with === "카드" || o.evidence_type === "카드전표") return /새마을|MG|엠지/i.test(String(o.card_issuer || "")) ? "법인카드" : "개인카드";
-  if (isCourtCost(o)) return "법인현금";      // 법원 비용은 법인 계좌에서 뽑은 현금 (12/4 석원)
   if (o.paid_with === "현금" || o.evidence_type === "현금영수증") return "개인현금";
   return "";
 }
@@ -369,6 +386,7 @@ async function settle(env: FileEnv, c: Claim, extra: { ocr?: Ocr | null; memo?: 
   const set = (k: string, v: unknown) => { if (v !== undefined && v !== null && v !== "" && (c as any)[k] == null) next[k] = v; };
   // 메모가 OCR보다 우선 (사람이 쓴 것)
   if (m?.pay && (!c.pay_method || extra.memo)) next.pay_method = m.pay;   // 새로 쓴 메모가 자동 판단보다 우선
+  if (!next.pay_method && !m?.pay && c.channel_id && c.channel_id === await cashChannel(env, fetcher)) next.pay_method = "법인현금";   // 직원 방 = 법인 계좌 현금
   if (!next.pay_method && !c.pay_method && payFromOcr(o)) next.pay_method = payFromOcr(o);   // 영수증에 찍힌 결제수단
   if (m?.account) next.account = m.account;
   if (m?.caseNo) set("case_no", m.caseNo);
@@ -493,6 +511,10 @@ export async function onText(env: ExpEnv, e: { botId: string; channelId: string;
   const t = e.text.trim();
   const say = (s: string) => sendWorks(env, e.botId, { channelId: e.channelId }, text(s), fetcher);
 
+  if (CASH_ROOM_CMD.test(t)) {
+    await say("이 방을 직원 경비 방으로 정했어요. 법인 계좌에서 뽑은 현금으로 낸 법원 비용(열람복사·인지·송달료 등) 영수증을 올려 주세요. 이 방 영수증은 직원에게 이체하지 않고 세무 증빙으로만 써요.");
+    return "cash-room-set";
+  }
   if (/^\s*경비\s*방\s*지정\s*$/.test(t)) {
     await say("이 방을 경비 방으로 정했어요. 영수증 사진이나 PDF를 올리고, 한 줄 메모(예: 야근 식대 12000 개인카드)를 함께 보내 주세요.");
     return "room-set";
@@ -653,7 +675,7 @@ export async function talk(env: ExpEnv, userId: string, t: string, fetcher: type
         system: "당신은 법무법인 정서의 네이버웍스 '경비 방' 도우미입니다. 직원이 영수증을 올려 경비를 정산합니다. " +
           "짧고 친절한 존댓말로 2~4줄 안에 답하세요. 회사 경비·영수증·세무 처리와 상관없는 부탁은 정중히 이 방에서는 경비만 도와드린다고 하세요.\n" +
           "사용자가 특정 건을 취소·삭제해 달라고 분명히 말하면, 아래 목록에서 해당하는 건의 번호를 cancel_ids 에 넣으세요. '사진 잘못 올렸어'·'방금 거'처럼 말하면 가장 최근에 올린 건(목록 맨 위, 올린 시각이 같은 건 모두)입니다. 올린 사람이 아니라 다른 사람이 쓴 경비라고 하면(예: '이건 이예나 변호사가 이용한 내역이야') 해당 건 번호를 spender_ids 에, 그 사람 이름을 spender_name 에 넣으세요. '이건·이 사진'은 가장 최근에 올린 건들입니다. '모두·전부'면 조건에 맞는 건을 모두 넣으세요. 날짜는 '올린/올렸던'이면 올린 날, 그 밖에는 사용일 기준입니다. 어느 건인지 애매하면 넣지 말고 되물으세요. 그 밖에는 빈 배열.\n" +
-          "이 방에서 쓸 수 있는 말:\n" + HELP + "\n결제수단은 영수증에서 자동으로 봅니다(법인카드는 새마을금고 카드뿐, 다른 카드는 개인카드, 현금영수증은 개인현금, 법원 비용(열람복사·인지·송달료 등)은 법인 계좌에서 뽑은 현금이라 법인현금 = 환급 없이 세무 증빙만). 안 보이면 버튼으로 묻고, 메모에 쓰면 메모가 우선입니다. 법인카드로 낸 건은 원래 이 방에 올릴 필요가 없습니다. 확인·이체는 회계 담당이 합니다.",
+          "이 방에서 쓸 수 있는 말:\n" + HELP + "\n결제수단은 영수증에서 자동으로 봅니다(법인카드는 새마을금고 카드뿐, 다른 카드는 개인카드, 현금영수증은 개인현금, 법원 비용처럼 법인 계좌에서 뽑은 현금으로 낸 건은 '직원 경비 방'에 올리면 법인현금 = 환급 없이 세무 증빙만). 안 보이면 버튼으로 묻고, 메모에 쓰면 메모가 우선입니다. 법인카드로 낸 건은 원래 이 방에 올릴 필요가 없습니다. 확인·이체는 회계 담당이 합니다.",
         messages: [{ role: "user", content: `오늘은 ${md(kstNow().slice(0, 10))}입니다.\n내가 올린 취소 가능한 건:\n${list}\n\n내 말: ${t}` }],
       }),
     });
@@ -716,7 +738,7 @@ export async function handleExpenseEvent(env: ExpEnv, ev: any, botId: string, fe
   if (!botId) return "no-bot";
   if (ev?.type === "join" || ev?.type === "joined") {
     await sendWorks(env, botId, { channelId }, text(
-      "경비 도우미예요. 영수증 사진이나 PDF를 올리고 한 줄 메모를 보내 주세요.\n예) 야근 식대 12000 개인카드 · 열람복사 2023고단1234 법인현금\n" +
+      "경비 도우미예요. 영수증 사진이나 PDF를 올리고 한 줄 메모를 보내 주세요.\n예) 야근 식대 12000 개인카드 · 택시 15000 개인카드\n" +
       "· 처음이면 '이름 홍길동'\n· 이번 달 내 내역은 '내 내역'\n· 잘못 올렸으면 '취소' 또는 '15200 취소'\n· 궁금한 건 그냥 물어보세요"), fetcher);
     return "join";
   }
