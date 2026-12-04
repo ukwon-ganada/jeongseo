@@ -103,6 +103,36 @@ export function fileNameFrom(cd: string | null, url: string): string {
   return "";
 }
 
+// 웍스 첨부 파일 내려받기: GET /bots/{botId}/attachments/{fileId} → 302 → 그 주소(같은 토큰)
+// 경비 방(expense.ts)도 같이 씀
+export async function downloadAttachment(env: FileEnv, botId: string, fileId: string, fetcher: typeof fetch = fetch, given?: string):
+  Promise<{ bytes: Uint8Array<ArrayBuffer>; ctype: string; name: string }> {
+  const tok = await botToken(env, fetcher);
+  const a = await fetcher(`https://www.worksapis.com/v1.0/bots/${encodeURIComponent(botId)}/attachments/${encodeURIComponent(fileId)}`, {
+    headers: { Authorization: "Bearer " + tok }, redirect: "manual",
+  });
+  let res: Response;
+  if (a.status >= 300 && a.status < 400) {
+    const loc = a.headers.get("location");
+    await a.body?.cancel();
+    if (!loc) throw new Error("내려받을 주소 없음");
+    // 내려받는 주소도 같은 토큰을 요구함
+    res = await fetcher(loc, { headers: { Authorization: "Bearer " + tok } });
+  } else res = a;
+  if (!res.ok) throw new Error("내려받기 실패 " + res.status + " " + (await res.text()).slice(0, 120));
+  const len = Number(res.headers.get("content-length") || 0);
+  if (len > MAX_BYTES) { await res.body?.cancel(); throw new Error("50MB 넘는 파일"); }
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (bytes.length > MAX_BYTES) throw new Error("50MB 넘는 파일");
+  const name = given || fileNameFrom(res.headers.get("content-disposition"), res.url) || "파일";
+  let ctype = (res.headers.get("content-type") || "").split(";")[0].trim();
+  if (!ctype || ctype === "application/octet-stream") {
+    ctype = /\.pdf$/i.test(name) ? "application/pdf" : /\.(jpe?g)$/i.test(name) ? "image/jpeg" : /\.png$/i.test(name) ? "image/png"
+      : /\.heic$/i.test(name) ? "image/heic" : (ctype || "application/octet-stream");
+  }
+  return { bytes, ctype, name };
+}
+
 // 저장소 안 위치: 한글·공백 없는 이름 (원래 이름은 표에 따로)
 export function storagePath(channelId: string, lNum: string | null, fileName: string, when = new Date()): string {
   const k = new Date(when.getTime() + 9 * 3600e3).toISOString(); // KST
@@ -146,27 +176,7 @@ export async function saveRoomFile(env: FileEnv, f: Incoming, fetcher: typeof fe
       .then((r) => r.body?.cancel());
 
   try {
-    const tok = await botToken(env, fetcher);
-    const a = await fetcher(`https://www.worksapis.com/v1.0/bots/${encodeURIComponent(f.botId)}/attachments/${encodeURIComponent(f.fileId)}`, {
-      headers: { Authorization: "Bearer " + tok }, redirect: "manual",
-    });
-    let res: Response;
-    if (a.status >= 300 && a.status < 400) {
-      const loc = a.headers.get("location");
-      await a.body?.cancel();
-      if (!loc) throw new Error("내려받을 주소 없음");
-      // 내려받는 주소도 같은 토큰을 요구함
-      res = await fetcher(loc, { headers: { Authorization: "Bearer " + tok } });
-    } else res = a;
-    if (!res.ok) throw new Error("내려받기 실패 " + res.status + " " + (await res.text()).slice(0, 120));
-    const len = Number(res.headers.get("content-length") || 0);
-    if (len > MAX_BYTES) { await res.body?.cancel(); throw new Error("50MB 넘는 파일"); }
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    if (bytes.length > MAX_BYTES) throw new Error("50MB 넘는 파일");
-
-    const name = f.fileName || fileNameFrom(res.headers.get("content-disposition"), res.url) || "파일";
-    let ctype = (res.headers.get("content-type") || "").split(";")[0].trim();
-    if (!ctype || ctype === "application/octet-stream") ctype = /\.pdf$/i.test(name) ? "application/pdf" : (ctype || "application/octet-stream");
+    const { bytes, ctype, name } = await downloadAttachment(env, f.botId, f.fileId, fetcher, f.fileName);
     const path = storagePath(f.channelId, lNum, name);
     const up = await fetcher(env.sbUrl + "/storage/v1/object/" + BUCKET + "/" + path, {
       method: "POST",

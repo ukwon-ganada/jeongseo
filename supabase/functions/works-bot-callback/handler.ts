@@ -39,6 +39,7 @@ import { saveEvent } from "./sched_save.ts";
 import { readPay } from "./pay_read.ts";
 import { calendarUrl, handleScheduleCmd, isScheduleCmd, noteRoomImage, planForRoom, readRecentNotice } from "./schedule_cmd.ts";
 import { backfillHold, recheckAll, recheckLinked, recheckRoom, refreshRoomTitles } from "./inv_case.ts";
+import { handleExpenseEvent, isExpenseRoom } from "./expense.ts";
 
 // 우리 봇: 운영 봇(사건관리 도우미), 시험봇(정서 시험봇)
 export const BOT_IDS = ["12905890", "13580302"];
@@ -77,6 +78,7 @@ type Env = {
   clientId?: string; clientSecret?: string; serviceAccount?: string; privateKey?: string;
   scheduleBots?: string[]; notifyRooms?: string[]; notifyBot?: string;
   anthropicKey?: string; chatModel?: string; chatBots?: string[]; invChatBots?: string[]; invChatModel?: string;
+  expenseOcrModel?: string;
 };
 
 // 응답(200)을 먼저 보내고 뒤에서 계속 일하기 (Supabase Edge Runtime)
@@ -257,6 +259,18 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
   const channelId = ev?.source?.channelId;
   // 시험 단계: 웍스가 보내는 모양 확인용 (내용·이름은 남기지 않음)
   console.log("event", ev?.type, Object.keys(ev || {}).join(","), "content:", ev?.content?.type || "", Object.keys(ev?.content || {}).join(","), typeof data === "string" ? data.slice(0, 30) : "", channelId ? "has-channel" : "no-channel");
+
+  // 경비 방(lw_settings.expense_channel_id): 여기서 끝 (사건 연결·파일 보관·AI 읽기 안 함). 사진 받기·AI 읽기가 길어 응답 뒤에
+  if (channelId) {
+    const botId = req.headers.get("x-works-botid") || String(ev?.botId || "");
+    const isExp = await isExpenseRoom(env, ev, botId, fetcher).catch((e) => { console.error("expense room check", String(e?.message || e).slice(0, 120)); return false; });
+    if (isExp) {
+      background(handleExpenseEvent({ ...env, ocrModel: env.expenseOcrModel }, ev, botId, fetcher)
+        .then((r) => console.log("expense", r))
+        .catch((e) => console.error("expense fail", String(e?.message || e).slice(0, 200))));
+      return new Response("ok");
+    }
+  }
 
   if (ev?.type === "postback" && data === POSTBACK_ROOM_CASE && userId && channelId) {
     // 한 방에 사건이 여럿이면 주 사건(상급심)을 연다

@@ -1,0 +1,187 @@
+// 실행: deno test supabase/functions/works-bot-callback/expense_test.ts
+import { assert, assertEquals } from "jsr:@std/assert@1";
+import { _resetExpenseCache, handleExpenseEvent, isExpenseRoom, isExpenseTitle, parseMemo, parsePayPostback, warningsFor } from "./expense.ts";
+import { handle, hmacBase64 } from "./handler.ts";
+
+Deno.test("메모 읽기: 금액·결제수단·사건번호·계정과목", () => {
+  const a = parseMemo("야근 식대 12000 개인카드");
+  assertEquals([a.amount, a.pay, a.account], [12000, "개인카드", "복리후생비"]);
+  const b = parseMemo("열람복사 2023고단1234 법인카드");
+  assertEquals([b.amount, b.pay, b.caseNo, b.account], [undefined, "법인카드", "2023고단1234", "지급수수료"]);
+  const c = parseMemo("의뢰인 식사 86,000원 법카");
+  assertEquals([c.amount, c.pay, c.account], [86000, "법인카드", "기업업무추진비"]);
+  assertEquals(parseMemo("택시 1만2천원 현금").amount, 12000);
+  assertEquals(parseMemo("12/3 택시 15000").amount, 15000);
+  const d = parseMemo("거래처 대표 부친상 부의 100000");
+  assertEquals([d.condolence, d.account], [true, "기업업무추진비"]);
+});
+
+Deno.test("세무 기준 표시", () => {
+  assertEquals(warningsFor({ amount: 35000, evidence_type: "간이영수증", account: "여비교통비" }), ["3만원 초과 간이영수증"]);
+  assertEquals(warningsFor({ amount: 35000, evidence_type: "간이영수증", account: "세금과공과" }), []);
+  assertEquals(warningsFor({ amount: 86000, evidence_type: "카드전표", account: "기업업무추진비", pay_method: "개인카드" }), ["개인 결제 접대비"]);
+  assertEquals(warningsFor({ amount: 86000, evidence_type: "카드전표", account: "기업업무추진비", pay_method: "법인카드" }), []);
+  assertEquals(warningsFor({ amount: 300000, evidence_type: "청첩장·부고", account: "기업업무추진비", pay_method: "개인현금" }), ["경조사비 20만원 초과"]);
+});
+
+Deno.test("경비 방 제목·버튼 값", () => {
+  assert(isExpenseTitle("경비"));
+  assert(isExpenseTitle("[정서] 경비정산"));
+  assert(!isExpenseTitle("(형)홍길동 경비 2026고단123"));
+  assert(!isExpenseTitle("홍길동-사기"));
+  assertEquals(parsePayPostback("gb|pay|12|법인카드"), { id: 12, pay: "법인카드" });
+  assertEquals(parsePayPostback("gb|pay|x|법인카드"), null);
+  assertEquals(parsePayPostback("gb|pay|3|상품권"), null);
+});
+
+// ── 아주 작은 가짜 서버: PostgREST·저장소·웍스·Claude ──
+type Db = Record<string, any[]>;
+function fake(db: Db, opt: { title?: string; ocr?: any } = {}) {
+  const sent: any[] = [];
+  const calls: string[] = [];
+  let seq = 100;
+  const match = (row: any, k: string, v: string) => {
+    const [op, ...rest] = v.split(".");
+    const val = rest.join(".");
+    const cur = row[k];
+    if (op === "eq") return String(cur ?? "") === val;
+    if (op === "neq") return String(cur ?? "") !== val;
+    if (op === "is") return val === "null" ? cur == null : String(cur) === val;
+    if (op === "gte") return String(cur) >= val;
+    if (op === "not") return cur != null;
+    return true;
+  };
+  const filt = (rows: any[], u: URL) => rows.filter((r) => [...u.searchParams].every(([k, v]) =>
+    ["select", "order", "limit", "on_conflict"].includes(k) || match(r, k, v)));
+  const f: typeof fetch = async (input, init) => {
+    const u = new URL(String(input));
+    const method = init?.method || "GET";
+    calls.push(method + " " + u.host + u.pathname);
+    if (u.host === "auth.worksmobile.com") return Response.json({ access_token: "t", expires_in: 3600 });
+    if (u.host === "www.worksapis.com") {
+      if (u.pathname.includes("/attachments/")) return new Response(new Uint8Array([1, 2, 3, 4]), { headers: { "content-type": "image/jpeg" } });
+      if (u.pathname.endsWith("/messages")) { sent.push({ to: u.pathname.split("/").slice(-3, -1).join("/"), ...JSON.parse(String(init!.body)).content }); return new Response(null, { status: 201 }); }
+      if (u.pathname.includes("/channels/")) return Response.json({ title: opt.title ?? "" });
+    }
+    if (u.host === "api.anthropic.com") {
+      return Response.json({ content: [{ type: "tool_use", name: "report_receipt", input: opt.ocr ?? {} }] });
+    }
+    if (u.pathname.startsWith("/storage/")) return new Response("{}", { status: 200 });
+    const table = u.pathname.split("/").pop()!;
+    db[table] ??= [];
+    if (method === "GET") {
+      let out = filt(db[table], u);
+      const ord = u.searchParams.get("order");
+      if (ord) { const [k, dir] = ord.split("."); out = [...out].sort((a, b) => (a[k] > b[k] ? 1 : -1) * (dir === "desc" ? -1 : 1)); }
+      const lim = u.searchParams.get("limit");
+      return Response.json(lim ? out.slice(0, Number(lim)) : out);
+    }
+    if (method === "POST") {
+      const body = JSON.parse(String(init!.body));
+      const list = Array.isArray(body) ? body : [body];
+      const key = u.searchParams.get("on_conflict");
+      const out: any[] = [];
+      for (const b of list) {
+        const ex = key ? db[table].find((r) => r[key] === b[key]) : null;
+        if (ex) { if (String((init!.headers as any)?.Prefer || "").includes("merge")) Object.assign(ex, b); continue; }
+        const row = { id: ++seq, created_at: new Date().toISOString(), warnings: [], status: "접수", hidden: false, ...b };
+        db[table].push(row); out.push(row);
+      }
+      return Response.json(out, { status: 201 });
+    }
+    if (method === "PATCH") {
+      const body = JSON.parse(String(init!.body));
+      const hit = filt(db[table], u);
+      hit.forEach((r) => Object.assign(r, body));
+      return Response.json(hit);
+    }
+    return new Response("?", { status: 404 });
+  };
+  return { f, sent, calls };
+}
+const kp = await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
+const pk = "-----BEGIN PRIVATE KEY-----\n" + btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.exportKey("pkcs8", kp.privateKey)))) + "\n-----END PRIVATE KEY-----";
+const ENV = { sbUrl: "http://db", sbKey: "k", clientId: "a", clientSecret: "b", serviceAccount: "s", privateKey: pk, anthropicKey: "x" };
+const msg = (content: any, user = "u1") => ({ type: "message", source: { userId: user, channelId: "EXP" }, content });
+
+Deno.test("사진 → AI 읽기 → 결제수단 버튼 → 누르면 제출", async () => {
+  const db: Db = { expense_people: [{ works_user_id: "u1", name: "김OO" }] };
+  const { f, sent } = fake(db, { ocr: { is_receipt: true, date: "2026-12-03", amount: 12000, vat: 1091, merchant: "OO식당", biz_no: "1234567890", evidence_type: "카드전표", paid_with: "카드", account: "복리후생비", items: "식사" } });
+  const r = await handleExpenseEvent(ENV, msg({ type: "image", fileId: "F1" }), "B", f);
+  assertEquals(r, "receipt:정보부족");
+  const c = db.expense_claim[0];
+  assertEquals([c.amount, c.spent_on, c.merchant, c.biz_no, c.account, c.period], [12000, "2026-12-03", "OO식당", "123-45-67890", "복리후생비", "2026-12"]);
+  assertEquals(db.expense_file.length, 1);
+  assertEquals(sent[0].type, "button_template");
+  assertEquals(sent[0].actions.map((a: any) => a.label), ["개인카드", "개인현금", "법인카드"]);
+  // 다른 사람이 누르면 무시
+  assertEquals(await handleExpenseEvent(ENV, msg({ type: "text", text: "개인카드", postback: `gb|pay|${c.id}|개인카드` }, "u2"), "B", f), "pay:not-owner");
+  assertEquals(await handleExpenseEvent(ENV, msg({ type: "text", text: "개인카드", postback: `gb|pay|${c.id}|개인카드` }), "B", f), "pay:제출");
+  assertEquals([c.pay_method, c.reimburse, c.status], ["개인카드", true, "제출"]);
+  // 같은 파일 신호가 또 오면 한 번만
+  assertEquals(await handleExpenseEvent(ENV, msg({ type: "image", fileId: "F1" }), "B", f), "dup");
+});
+
+Deno.test("메모가 먼저 오면 다음 사진과 짝지음 (법인카드 → 환급 없음, 바로 제출)", async () => {
+  const db: Db = { expense_people: [{ works_user_id: "u1", name: "원OO" }] };
+  const { f, sent } = fake(db, { ocr: { date: "2026-12-04", amount: 4500, merchant: "서울중앙지방법원", evidence_type: "공공기관 영수증", paid_with: "카드", account: "지급수수료" } });
+  assertEquals(await handleExpenseEvent(ENV, msg({ type: "text", text: "열람복사 2023고단1234 법인카드" }), "B", f), "memo:waiting");
+  assertEquals(await handleExpenseEvent(ENV, msg({ type: "file", fileId: "F2", fileName: "열람복사_1204.pdf" }), "B", f), "receipt:제출");
+  const c = db.expense_claim[0];
+  assertEquals([c.pay_method, c.reimburse, c.case_no, c.account, c.amount], ["법인카드", false, "2023고단1234", "지급수수료", 4500]);
+  assertEquals(db.expense_memo[0].claim_id, c.id);
+  assertEquals(sent[0].type, "text");
+});
+
+Deno.test("3만원 초과 간이영수증 → 표시, 사진 뒤 메모로 결제수단 채움", async () => {
+  const db: Db = { expense_people: [{ works_user_id: "u1", name: "최OO" }] };
+  const { f, sent } = fake(db, { ocr: { date: "2026-12-02", amount: 35000, merchant: "", evidence_type: "간이영수증", paid_with: "현금", account: "여비교통비" } });
+  await handleExpenseEvent(ENV, msg({ type: "image", fileId: "F3" }), "B", f);
+  assertEquals(await handleExpenseEvent(ENV, msg({ type: "text", text: "택시 현금" }), "B", f), "memo:attached");
+  const c = db.expense_claim[0];
+  assertEquals([c.pay_method, c.status], ["개인현금", "제출"]);
+  assert(c.warnings.includes("3만원 초과 간이영수증"));
+  assert(String(sent.at(-1).text).includes("간이영수증"));
+});
+
+Deno.test("이름 등록·취소·처음 올린 사람에게 이름 묻기", async () => {
+  const db: Db = {};
+  const { f, sent } = fake(db, { ocr: { date: "2026-12-01", amount: 9000, evidence_type: "카드전표", account: "복리후생비" } });
+  await handleExpenseEvent(ENV, msg({ type: "image", fileId: "F4" }), "B", f);
+  assert(sent.some((s) => String(s.text || "").includes("이름 홍길동")));
+  assertEquals(await handleExpenseEvent(ENV, msg({ type: "text", text: "이름 박OO 변호사" }), "B", f), "name");
+  assertEquals([db.expense_people[0].name, db.expense_people[0].kind], ["박OO", "변호사"]);
+  assertEquals(await handleExpenseEvent(ENV, msg({ type: "text", text: "취소" }), "B", f), "cancel");
+  assertEquals([db.expense_claim[0].status, db.expense_claim[0].hidden], ["취소", true]);
+});
+
+Deno.test("경비 방 찾기: 제목이 '경비'인 방에 초대되면 자동 지정", async () => {
+  _resetExpenseCache();
+  const db: Db = { lw_settings: [] };
+  const { f } = fake(db, { title: "경비" });
+  assert(await isExpenseRoom(ENV, { type: "join", source: { channelId: "EXP" } }, "B", f));
+  assertEquals(db.lw_settings[0], { id: db.lw_settings[0].id, created_at: db.lw_settings[0].created_at, warnings: [], status: "접수", hidden: false, key: "expense_channel_id", value: "EXP" });
+  assert(!(await isExpenseRoom(ENV, { type: "join", source: { channelId: "OTHER" } }, "B", f)));
+  _resetExpenseCache();
+  const db2: Db = { lw_settings: [] };
+  const g = fake(db2, { title: "(형)홍길동-사기 2026고단1" });
+  assert(!(await isExpenseRoom(ENV, { type: "join", source: { channelId: "C9" } }, "B", g.f)));
+  assertEquals(db2.lw_settings.length, 0);
+});
+
+Deno.test("경비 방 신호는 사건 연결·사건 파일 보관을 하지 않는다", async () => {
+  _resetExpenseCache();
+  const db: Db = { lw_settings: [{ key: "expense_channel_id", value: "EXP" }], expense_people: [{ works_user_id: "u1", name: "김OO" }] };
+  const { f, calls } = fake(db, { ocr: { date: "2026-12-03", amount: 1000, evidence_type: "카드전표", account: "복리후생비" } });
+  // deno-lint-ignore no-explicit-any
+  const waits: Promise<unknown>[] = [];
+  (globalThis as any).EdgeRuntime = { waitUntil: (p: Promise<unknown>) => waits.push(p) };
+  const body = JSON.stringify(msg({ type: "image", fileId: "F9" }));
+  const req = new Request("http://x", { method: "POST", body, headers: { "x-works-signature": await hmacBase64(body, "sec"), "x-works-botid": "B" } });
+  const res = await handle(req, { ...ENV, botSecret: "sec" }, f);
+  assertEquals(res.status, 200);
+  await Promise.all(waits);
+  delete (globalThis as any).EdgeRuntime;
+  assert(!calls.some((c) => c.includes("works_room_case") || c.includes("case_file")), calls.join("\n"));
+  assertEquals(db.expense_claim.length, 1);
+});
