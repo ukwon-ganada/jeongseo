@@ -65,6 +65,12 @@ export async function cashChannel(env: FileEnv, fetcher: typeof fetch = fetch): 
   cashCache = { v, until: Date.now() + 60e3 };
   return v;
 }
+// 직원 경비 방은 올린 사람이 중요하지 않음(법인 재판비용, 12/4 석원) → 이름을 묻지도 표시하지도 않음
+export const CASH_WHO = "법인 재판비용";
+async function whoFor(env: FileEnv, userId: string, channelId: string, fetcher: typeof fetch): Promise<string> {
+  if (channelId && channelId === await cashChannel(env, fetcher)) return CASH_WHO;
+  return await personName(env, userId, fetcher);
+}
 const CASH_ROOM_CMD = /^\s*(직원|법인\s*현금|시재)\s*(경비|비용)?\s*방\s*지정\s*$/;
 
 // 방 제목이 '경비'로 시작하고 사건번호가 없으면 경비 방 ("경비", "경비정산", "[정서] 경비" 등)
@@ -490,7 +496,7 @@ export async function onReceipt(env: ExpEnv, e: Ev, fetcher: typeof fetch = fetc
     made.push(await settle(env, c2, { ocr: o }, fetcher));
   }
 
-  const who = await personName(env, e.userId, fetcher);
+  const who = await whoFor(env, e.userId, e.channelId, fetcher);
   if (made.length > 1) {
     const content = made.every((m) => m.pay_method) ? text(groupText(made, who || "이름 미등록", false)) : groupButtons(made, who || "이름 미등록");
     await sendWorks(env, e.botId, { channelId: e.channelId }, content, fetcher);
@@ -587,13 +593,13 @@ export async function onText(env: ExpEnv, e: { botId: string; channelId: string;
       const p0 = await patchClaim(env, Number(g.id), { memo: g.memo || m.text, ...(m.pay ? { pay_method: m.pay, reimburse: !isCorp(m.pay) } : c.pay_method && !g.pay_method ? { pay_method: c.pay_method, reimburse: !isCorp(c.pay_method) } : {}) }, fetcher);
       all.push(await settle(env, p0, {}, fetcher));
     }
-    const who = (await personName(env, e.userId, fetcher)) || "이름 미등록";
+    const who = (await whoFor(env, e.userId, e.channelId, fetcher)) || "이름 미등록";
     if ((!before && c.pay_method) || (m.pay && m.pay !== before)) await say(all.length > 1 ? groupText(all.sort((a, b) => Number(a.id) - Number(b.id)), who, false) : summaryText(c, who));
     return "memo:attached";
   }
   if (noAmt && m.amount && /^[\d,\s원만천]+$/.test(t)) {
     const c = await settle(env, await patchClaim(env, Number(noAmt.id), { amount: m.amount }, fetcher), {}, fetcher);
-    const who = (await personName(env, e.userId, fetcher)) || "이름 미등록";
+    const who = (await whoFor(env, e.userId, e.channelId, fetcher)) || "이름 미등록";
     await sendWorks(env, e.botId, { channelId: e.channelId }, c.pay_method ? text(summaryText(c, who)) : payButtons(c, who), fetcher);
     return "memo:amount";
   }
@@ -724,7 +730,7 @@ export async function onPay(env: ExpEnv, e: { botId: string; channelId: string; 
   for (const g of group.length ? group : [c]) {
     done.push(await settle(env, await patchClaim(env, Number(g.id), { pay_method: e.pay, reimburse: !isCorp(e.pay) }, fetcher), {}, fetcher));
   }
-  const who = (await personName(env, e.userId, fetcher)) || "이름 미등록";
+  const who = (await whoFor(env, e.userId, e.channelId, fetcher)) || "이름 미등록";
   const msg = done.length > 1 ? groupText(done, who, false) : summaryText(done[0], who).replace(/^접수했어요/, "접수 완료");
   await sendWorks(env, e.botId, { channelId: e.channelId }, text(msg), fetcher);
   return "pay:" + done.map((d) => d.status).join(",");
