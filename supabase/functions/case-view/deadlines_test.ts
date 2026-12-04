@@ -227,3 +227,30 @@ Deno.test("선고 전에는 상소 기한을 알리지 않음: 잡힌 선고기�
   assertEquals(n("").length, 0);
   assertEquals(n("판결선고").map((x) => x.st), ["open"]);
 });
+
+// 안형진 26노364 (병합)26노100177 (2026-12-04 석원): 피고인 본인이 낸 상고장은 주 사건(364) 기록에만 있다
+const e = (lp_appoint_date: string, lp_set: string, lp_contents: string, delivered_date: string | null = null) => ({ lp_appoint_date, lp_set, lp_contents, delivered_date });
+const main364 = [
+  e("2026-05-06", "송달", "피고인2 변호인  허은경 소송기록접수통지서/국선변호인선정결정등본/판결문등본 발송", "2026-05-08"),
+  e("2026-06-29", "송달", "피고인2 변호인  법무법인 정서 소송기록접수통지서 발송", "2026-07-01"),
+  e("2026-10-13", "명령", "(피고인 안OO) 피고인 병합심리결정"),
+  e("2026-11-27", "기일", "선고기일(본관 325호 14:00)"),
+  e("2026-11-27", "접수", "피고인 강OO 종국 : 항소기각판결(변론)"),
+  e("2026-11-27", "접수", "피고인 안OO 종국 : 선고"),
+  e("2026-12-01", "서면", "피고인2  안OO 상고장 제출"),
+];
+const merged177 = [
+  e("2026-10-02", "송달", "피고인1 변호인  김혜림 국선변호인선정결정/소송기록접수통지서/판결등본 발송", "2026-10-07"),
+  e("2026-10-08", "송달", "피고인1 변호인  법무법인 정서 소송기록접수통지서 발송", "2026-10-13"),
+  e("2026-11-27", "접수", "피고인 안OO 종국 : 선고"),
+];
+Deno.test("병합된 사건의 상고 마감: 주 사건에 우리 상고장이 있으면 제출", () => {
+  const without = computeDeadlines("2026노100177", merged177, "2026-12-03").find((x) => x.kind === "상고");
+  assertEquals(without?.st, "open");
+  const dl = computeDeadlines("2026노100177", merged177, "2026-12-03", [{ code: "2026노364", evs: main364 }]).find((x) => x.kind === "상고");
+  assertEquals([dl?.d, dl?.st, dl?.doneOn], ["2026-12-04", "done", "2026-12-01"]);
+  assertEquals(dl?.why.includes("2026노364에 병합됨, 그 사건에 제출 12.01"), true, dl?.why);
+  // 병합 결정이 없는 다른 사건의 상고장은 쓰지 않는다
+  const noMerge = main364.filter((x) => !/병합/.test(x.lp_contents));
+  assertEquals(computeDeadlines("2026노100177", merged177, "2026-12-03", [{ code: "2026노364", evs: noMerge }]).find((x) => x.kind === "상고")?.st, "open");
+});
