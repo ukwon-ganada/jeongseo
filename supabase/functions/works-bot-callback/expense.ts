@@ -159,7 +159,7 @@ export function nextStatus(c: Claim): string {
 // ── AI로 영수증 읽기 ────────────────────────────────────────────────────────
 export type Ocr = {
   is_receipt: boolean; date: string; amount: number; vat: number; merchant: string; biz_no: string;
-  evidence_type: string; paid_with: string; account: string; items: string;
+  evidence_type: string; paid_with: string; card_issuer: string; account: string; items: string;
 };
 
 // 구조화 출력(JSON 스키마)으로 받는다. 이 모델들은 tool_choice 강제(type "tool")를 받지 않음 (2026-12-04 400 확인)
@@ -174,11 +174,12 @@ const RECEIPT_SCHEMA = {
     merchant: { type: "string", description: "가게·기관 이름 (예: 한국철도공사)" },
     biz_no: { type: "string", description: "가맹점(판매자) 사업자등록번호 000-00-00000 (없으면 빈 문자열)" },
     evidence_type: { type: "string", enum: [...EVIDENCE], description: "카드·간편결제 승인 영수증=카드전표, 현금영수증(소득공제/지출증빙)=현금영수증, 법원·관공서 수납 영수증=공공기관 영수증, 손으로 쓴 영수증·결제 방법 표시 없는 영수증=간이영수증" },
-    paid_with: { type: "string", enum: ["카드", "현금", "계좌이체", "모름"] },
+    paid_with: { type: "string", enum: ["카드", "현금", "계좌이체", "모름"], description: "영수증에 카드결제·신용·체크·승인번호가 보이면 카드" },
+    card_issuer: { type: "string", description: "카드 결제면 영수증에 찍힌 카드사·발급사 (예: 새마을금고, MG체크, 신한, 국민, 삼성). 안 보이면 빈 문자열" },
     account: { type: "string", enum: [...ACCOUNTS], description: "법무법인 경비로 가장 알맞은 계정과목 (기차·택시=여비교통비)" },
     items: { type: "string", description: "산 것 한 줄 요약 20자 이내 (예: KTX 청주→광명)" },
   },
-  required: ["is_receipt", "date", "amount", "vat", "merchant", "biz_no", "evidence_type", "paid_with", "account", "items"],
+  required: ["is_receipt", "date", "amount", "vat", "merchant", "biz_no", "evidence_type", "paid_with", "card_issuer", "account", "items"],
 };
 const OCR_SCHEMA = {
   type: "object",
@@ -191,6 +192,14 @@ function toBase64(bytes: Uint8Array): string {
   let s = "";
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(s);
+}
+
+// 법인카드는 새마을금고 카드 하나뿐(12/4 석원). 그 밖의 카드 = 개인카드, 현금 = 개인현금, 모르면 물어봄
+export function payFromOcr(o?: Partial<Ocr> | null): string {
+  if (!o) return "";
+  if (o.paid_with === "카드" || o.evidence_type === "카드전표") return /새마을|MG|엠지/i.test(String(o.card_issuer || "")) ? "법인카드" : "개인카드";
+  if (o.paid_with === "현금" || o.evidence_type === "현금영수증") return "개인현금";
+  return "";
 }
 
 export function cleanOcr(x: any): Ocr | null {
@@ -207,6 +216,7 @@ export function cleanOcr(x: any): Ocr | null {
     biz_no: biz.length === 10 ? `${biz.slice(0, 3)}-${biz.slice(3, 5)}-${biz.slice(5)}` : "",
     evidence_type: (EVIDENCE as readonly string[]).includes(x.evidence_type) ? x.evidence_type : "기타",
     paid_with: String(x.paid_with || "모름"),
+    card_issuer: String(x.card_issuer || "").trim().slice(0, 30),
     account: (ACCOUNTS as readonly string[]).includes(x.account) ? x.account : "기타",
     items: String(x.items || "").trim().slice(0, 40),
   };
@@ -348,7 +358,8 @@ async function settle(env: FileEnv, c: Claim, extra: { ocr?: Ocr | null; memo?: 
   const next: Record<string, any> = {};
   const set = (k: string, v: unknown) => { if (v !== undefined && v !== null && v !== "" && (c as any)[k] == null) next[k] = v; };
   // 메모가 OCR보다 우선 (사람이 쓴 것)
-  if (m?.pay && !c.pay_method) next.pay_method = m.pay;
+  if (m?.pay && (!c.pay_method || extra.memo)) next.pay_method = m.pay;   // 새로 쓴 메모가 자동 판단보다 우선
+  if (!next.pay_method && !c.pay_method && payFromOcr(o)) next.pay_method = payFromOcr(o);   // 영수증에 찍힌 결제수단
   if (m?.account) next.account = m.account;
   if (m?.caseNo) set("case_no", m.caseNo);
   if (m?.condolence && !c.evidence_type) next.evidence_type = "청첩장·부고";
@@ -397,7 +408,9 @@ export async function onReceipt(env: ExpEnv, e: Ev, fetcher: typeof fetch = fetc
     const f = await downloadAttachment(env, e.botId, e.fileId, fetcher, e.fileName);
     const sha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", f.bytes as BufferSource)))
       .map((b) => b.toString(16).padStart(2, "0")).join("");
-    dupeFile = (await rows(await rest(env, `expense_file?select=id&limit=1&sha256=eq.${sha}`, {}, fetcher))).length > 0;
+    // 같은 파일이 살아 있는 건에 붙어 있을 때만 중복 (취소하고 다시 올리는 건 정상)
+    const same = (await rows(await rest(env, `expense_file?select=claim_id&limit=20&sha256=eq.${sha}`, {}, fetcher))).map((x: any) => Number(x.claim_id)).filter((n: number) => n > 0);
+    dupeFile = same.length > 0 && (await rows(await rest(env, `expense_claim?select=id&limit=1&status=neq.취소&id=in.(${same.join(",")})`, {}, fetcher))).length > 0;
     const ext = (f.name.match(/\.([a-z0-9]{1,6})$/i)?.[1] || (f.ctype === "application/pdf" ? "pdf" : f.ctype.startsWith("image/") ? f.ctype.slice(6) : "bin")).toLowerCase();
     const path = `${kstNow().slice(0, 7)}/${id}_${crypto.randomUUID().slice(0, 8)}.${ext}`;
     const up = await fetcher(`${env.sbUrl}/storage/v1/object/${BUCKET}/${path}`, {
@@ -441,7 +454,7 @@ export async function onReceipt(env: ExpEnv, e: Ev, fetcher: typeof fetch = fetc
     const r2 = await rest(env, "expense_claim", {
       method: "POST", headers: { Prefer: "return=representation" },
       body: JSON.stringify({ works_user_id: e.userId, bot_id: e.botId, channel_id: e.channelId, status: "정보부족", ocr: o, memo: c.memo ?? null,
-        pay_method: c.pay_method ?? null }),
+        pay_method: (c.memo ? parseMemo(c.memo).pay : null) || null }),   // 메모에 쓴 결제수단만 물려받고, 나머지는 영수증마다 따로 판단
     }, fetcher);
     if (!r2.ok) { console.error("extra claim", r2.status); await r2.body?.cancel(); continue; }
     const c2 = (await r2.json())[0] as Claim;
@@ -539,11 +552,11 @@ export async function onText(env: ExpEnv, e: { botId: string; channelId: string;
     const sibs = (await groupOf(env, c, fetcher)).filter((g) => g.id !== c.id && ["접수", "정보부족", "제출"].includes(String(g.status)));
     const all: Claim[] = [c];
     for (const g of sibs) {
-      const p0 = await patchClaim(env, Number(g.id), { memo: g.memo || m.text, ...(c.pay_method && !g.pay_method ? { pay_method: c.pay_method, reimburse: c.pay_method !== "법인카드" } : {}) }, fetcher);
+      const p0 = await patchClaim(env, Number(g.id), { memo: g.memo || m.text, ...(m.pay ? { pay_method: m.pay, reimburse: m.pay !== "법인카드" } : c.pay_method && !g.pay_method ? { pay_method: c.pay_method, reimburse: c.pay_method !== "법인카드" } : {}) }, fetcher);
       all.push(await settle(env, p0, {}, fetcher));
     }
     const who = (await personName(env, e.userId, fetcher)) || "이름 미등록";
-    if (!before && c.pay_method) await say(all.length > 1 ? groupText(all.sort((a, b) => Number(a.id) - Number(b.id)), who, false) : summaryText(c, who));
+    if ((!before && c.pay_method) || (m.pay && m.pay !== before)) await say(all.length > 1 ? groupText(all.sort((a, b) => Number(a.id) - Number(b.id)), who, false) : summaryText(c, who));
     return "memo:attached";
   }
   if (noAmt && m.amount && /^[\d,\s원만천]+$/.test(t)) {
@@ -625,7 +638,7 @@ export async function talk(env: ExpEnv, userId: string, t: string, fetcher: type
         system: "당신은 법무법인 정서의 네이버웍스 '경비 방' 도우미입니다. 직원이 영수증을 올려 경비를 정산합니다. " +
           "짧고 친절한 존댓말로 2~4줄 안에 답하세요. 회사 경비·영수증·세무 처리와 상관없는 부탁은 정중히 이 방에서는 경비만 도와드린다고 하세요.\n" +
           "사용자가 특정 건을 취소·삭제해 달라고 분명히 말하면, 아래 목록에서 해당하는 건의 번호를 cancel_ids 에 넣으세요. '사진 잘못 올렸어'·'방금 거'처럼 말하면 가장 최근에 올린 건(목록 맨 위, 올린 시각이 같은 건 모두)입니다. '모두·전부'면 조건에 맞는 건을 모두 넣으세요. 날짜는 '올린/올렸던'이면 올린 날, 그 밖에는 사용일 기준입니다. 어느 건인지 애매하면 넣지 말고 되물으세요. 그 밖에는 빈 배열.\n" +
-          "이 방에서 쓸 수 있는 말:\n" + HELP + "\n결제수단은 영수증을 올린 뒤 나오는 버튼으로 고르거나 메모에 '법인카드·개인카드·현금'이라고 쓰면 됩니다. 확인·이체는 회계 담당이 합니다.",
+          "이 방에서 쓸 수 있는 말:\n" + HELP + "\n결제수단은 영수증에서 자동으로 봅니다(법인카드는 새마을금고 카드뿐, 다른 카드는 개인카드, 현금영수증은 개인현금). 안 보이면 버튼으로 묻고, 메모에 쓰면 메모가 우선입니다. 법인카드로 낸 건은 원래 이 방에 올릴 필요가 없습니다. 확인·이체는 회계 담당이 합니다.",
         messages: [{ role: "user", content: `오늘은 ${md(kstNow().slice(0, 10))}입니다.\n내가 올린 취소 가능한 건:\n${list}\n\n내 말: ${t}` }],
       }),
     });
