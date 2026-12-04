@@ -198,5 +198,25 @@ Deno.test("사진 한 장에 영수증 두 장 → 2건, 같은 사진을 증빙
   assertEquals(await handleExpenseEvent(ENV, msg({ type: "image", fileId: "F7" }), "B", f), "receipt:정보부족,정보부족");
   assertEquals(db.expense_claim.map((c) => [c.amount, c.spent_on, c.period]), [[15200, "2026-12-01", "2026-12"], [15000, "2026-11-18", "2026-11"]]);
   assertEquals(db.expense_file.map((x) => x.claim_id), db.expense_claim.map((c) => c.id));
-  assertEquals(sent.filter((s) => s.type === "button_template").length, 2);
+  // 도우미 말은 한 번만, 버튼 하나로 두 장 모두
+  assertEquals(sent.length, 1);
+  assertEquals(sent[0].type, "button_template");
+  assert(String(sent[0].contentText).includes("영수증 2장 합계 30,200원"));
+  assertEquals(await handleExpenseEvent(ENV, msg({ type: "text", text: "개인카드", postback: sent[0].actions[0].postback }), "B", f), "pay:제출,제출");
+  assertEquals(db.expense_claim.map((c) => c.pay_method), ["개인카드", "개인카드"]);
+  assertEquals(sent.length, 2);
+});
+
+Deno.test("여러 장 사진 뒤 메모로 결제수단 → 모두에 적용, 답은 한 번", async () => {
+  const db: Db = { expense_people: [{ works_user_id: "u1", name: "석원" }] };
+  const { f, sent } = fake(db, { ocrs: [
+    { date: "2026-12-01", amount: 5000, merchant: "A", evidence_type: "카드전표", account: "복리후생비" },
+    { date: "2026-12-01", amount: 6000, merchant: "B", evidence_type: "카드전표", account: "복리후생비" },
+    { date: "2026-12-02", amount: 7000, merchant: "C", evidence_type: "카드전표", account: "복리후생비" },
+  ] });
+  await handleExpenseEvent(ENV, msg({ type: "image", fileId: "F8" }), "B", f);
+  assertEquals(await handleExpenseEvent(ENV, msg({ type: "text", text: "야근 간식 법인카드" }), "B", f), "memo:attached");
+  assertEquals(db.expense_claim.map((c) => [c.pay_method, c.status]), [["법인카드", "제출"], ["법인카드", "제출"], ["법인카드", "제출"]]);
+  assertEquals(sent.length, 2);
+  assert(String(sent[1].text).includes("영수증 3장 합계 18,000원"));
 });
