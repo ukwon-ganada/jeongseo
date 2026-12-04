@@ -166,6 +166,20 @@ export function mergedReason(code: string, from: string, others: OtherCase[]): {
   return { done: best, into };
 }
 
+// 병합 사건의 항소장·상고장(2026-12-04 석원, 안형진 26노364 (병합)26노100177): 병합되면 한 판결로 선고되고
+// 상소장은 주 사건 기록에만 "피고인2 안OO 상고장 제출"로 남는다. 같은 방 다른 사건이 병합(병합심리결정)됐고
+// 선고 뒤 마감+3일 안에 우리 쪽 상소장 줄이 있으면 이 사건도 제출로 본다.
+export function mergedAppeal(what: string, from: string, to: string, others: OtherCase[]): { done?: string; into?: string } {
+  for (const o of others || []) {
+    const list = (o.evs || []).filter((e) => isDate(e.lp_appoint_date)).map((e) => ({ ...e, _d: nz(e.lp_appoint_date).slice(0, 10) }));
+    if (!list.some((e) => MERGE_RE.test(nz(e.lp_contents)))) continue;
+    const ours = ourDefendants(list), single = singleDefendant(list);
+    const f = list.find((e) => e.lp_set === "서면" && e._d >= from && e._d <= to && new RegExp(what + "장").test(nz(e.lp_contents)) && ourFiling(nz(e.lp_contents), ours, single));
+    if (f) return { done: f._d, into: o.code };
+  }
+  return {};
+}
+
 export function computeDeadlines(code: string, evs: any[], today: string, others: OtherCase[] = [], position = ""): Deadline[] {
   const top = courtStage(code);
   if (!top) return [];
@@ -215,10 +229,13 @@ export function computeDeadlines(code: string, evs: any[], today: string, others
       const what = stage === 1 ? "항소" : "상고";
       const { due, moved } = dueDate(it.d, 7);
       const done = filings.find((f) => f._d >= it.d && f._d <= addDays(due, 3) && new RegExp(what + "장").test(nz(f.lp_contents)));
+      const mg: { done?: string; into?: string } = done || it.future ? {} : mergedAppeal(what, it.d, addDays(due, 3), others);
+      const doneOn = done?._d || mg.done;
       out.push({
-        t: what + " 마감", d: due, kind: what, doneOn: done?._d,
-        st: done ? "done" : it.future ? "expected" : "open",
-        why: (it.future ? "선고 예정 " : "선고 ") + md(it.d) + " + 7일" + (moved ? " (쉬는 날이라 다음 평일)" : ""),
+        t: what + " 마감", d: due, kind: what, doneOn,
+        st: doneOn ? "done" : it.future ? "expected" : "open",
+        why: (it.future ? "선고 예정 " : "선고 ") + md(it.d) + " + 7일" + (moved ? " (쉬는 날이라 다음 평일)" : "") +
+          (mg.done ? " · " + mg.into + "에 병합됨, 그 사건에 제출 " + md(mg.done) : ""),
       });
     } else {
       const stage = stageOfRound.get(it)!;
