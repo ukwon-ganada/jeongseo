@@ -36,7 +36,8 @@
   function prevYm(p, k) { var y = +p.slice(0, 4), m = +p.slice(5, 7) - k; while (m < 1) { m += 12; y--; } return y + '-' + String(m).padStart(2, '0'); }
   function md(d) { return d ? (+d.slice(5, 7)) + '/' + (+d.slice(8, 10)) : '-'; }
   // 실제 쓴 사람(spender)이 따로 적혀 있으면 그 사람 기준 ('n:이름' 키)
-  function cKey(c) { return c.spender ? 'n:' + c.spender : c.works_user_id; }
+  // 법인현금(직원 경비 방·법원 비용)은 사람 구분 없이 '법인 재판비용' 하나로 (12/4 석원)
+  function cKey(c) { return c.pay_method === '법인현금' ? 'n:법인 재판비용' : c.spender ? 'n:' + c.spender : c.works_user_id; }
   function byName(n) { for (var k in S.people) if (S.people[k].name === n) return S.people[k]; return null; }
   function nameOf(uid) { uid = String(uid || ''); if (uid.indexOf('n:') === 0) return uid.slice(2); var p = S.people[uid]; return p ? p.name : '이름 미등록'; }
   function kindOf(uid) { uid = String(uid || ''); var p = uid.indexOf('n:') === 0 ? byName(uid.slice(2)) : S.people[uid]; return p ? p.kind : ''; }

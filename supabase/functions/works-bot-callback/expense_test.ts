@@ -303,7 +303,7 @@ Deno.test("직원 경비 방: '직원 경비방 지정' → 이 방 영수증은
     { date: "2026-12-02", amount: 10000, merchant: "청주지방법원", evidence_type: "공공기관 영수증", paid_with: "현금", account: "지급수수료", items: "열람복사" },
     { date: "2026-12-02", amount: 9000, merchant: "김밥집", evidence_type: "현금영수증", paid_with: "현금", account: "복리후생비", items: "점심" },
   ] });
-  const inCash = (content: any) => ({ type: "message", source: { userId: "u9", channelId: "CASH" }, content });
+  const inCash = (content: any) => ({ type: "message", source: { userId: "u8", channelId: "CASH" }, content });
   const body = (ev: any) => JSON.stringify({ ...ev });
   // 다른 방에서 그냥 사진은 무시, 지정하면 그 방이 직원 방
   assertEquals(await isExpenseRoom(ENV, inCash({ type: "image", fileId: "X" }), "B", f), false);
@@ -314,9 +314,23 @@ Deno.test("직원 경비 방: '직원 경비방 지정' → 이 방 영수증은
   await handleExpenseEvent(ENV, inCash({ type: "image", fileId: "F18" }), "B", f);
   assertEquals(db.expense_claim.map((c) => [c.pay_method, c.reimburse]), [["법인현금", false], ["법인현금", false]]);
   assert(String(sent.at(-1).text).includes("법인현금(환급 없음)"));
+  // 올린 사람은 묻지도 표시하지도 않음 (법인 재판비용)
+  assert(String(sent.at(-1).text).includes("법인 재판비용"));
+  assert(!sent.some((x) => String(x.text || "").includes("이름 홍길동")));
   // 원래 경비 방: 현금은 개인현금(이체 대상)
   await handleExpenseEvent(ENV, msg({ type: "image", fileId: "F19" }), "B", f);
   assertEquals(db.expense_claim.slice(2).map((c) => [c.pay_method, c.reimburse]), [["개인현금", true], ["개인현금", true]]);
+  // 직원 방: 공지·대화에는 답장 안 함, 취소는 답함
+  const n1 = sent.length;
+  assertEquals(await handleExpenseEvent(ENV, inCash({ type: "text", text: "공지 내용 잘 확인했습니다. 현금 영수증은 이 방에 올려 주세요?" }), "B", f), "talk:quiet");
+  assertEquals(await handleExpenseEvent(ENV, inCash({ type: "text", text: "다들 수고하셨습니다" }), "B", f), "talk:quiet");
+  assertEquals(sent.length, n1);
+  assertEquals(await handleExpenseEvent(ENV, inCash({ type: "text", text: "9000 취소" }), "B", f), "cancel:1");
+  assertEquals(sent.length, n1 + 1);
+  // 직원 방은 사람이 들어와도 사용법 안내 없음
+  const n0 = sent.length;
+  assertEquals(await handleExpenseEvent(ENV, { type: "joined", source: { userId: "u7", channelId: "CASH" } }, "B", f), "join:quiet");
+  assertEquals(sent.length, n0);
   assertEquals(parseMemo("열람복사 시재 10000").pay, "법인현금");
   void body;
   _resetExpenseCache();
