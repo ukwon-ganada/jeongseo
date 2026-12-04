@@ -162,25 +162,29 @@ export type Ocr = {
   evidence_type: string; paid_with: string; account: string; items: string;
 };
 
-const OCR_TOOL = {
-  name: "report_receipt",
-  description: "영수증에서 읽은 값을 보고한다. 모르는 값은 빈 문자열이나 0.",
-  input_schema: {
-    type: "object",
-    properties: {
-      is_receipt: { type: "boolean", description: "영수증·카드전표·계산서·청첩장 등 지출 증빙이면 true" },
-      date: { type: "string", description: "결제일 YYYY-MM-DD (없으면 빈 문자열)" },
-      amount: { type: "integer", description: "실제 결제한 합계 금액(원). 부가세 포함 최종 금액" },
-      vat: { type: "integer", description: "부가세 금액(적혀 있으면), 없으면 0" },
-      merchant: { type: "string", description: "가게·기관 이름" },
-      biz_no: { type: "string", description: "가맹점 사업자등록번호 000-00-00000 (없으면 빈 문자열)" },
-      evidence_type: { type: "string", enum: [...EVIDENCE], description: "카드 승인 전표=카드전표, 현금영수증(소득공제/지출증빙)=현금영수증, 법원·관공서 수납 영수증=공공기관 영수증, 손으로 쓴 영수증·카드/현금영수증 표시 없는 영수증=간이영수증" },
-      paid_with: { type: "string", enum: ["카드", "현금", "계좌이체", "모름"] },
-      account: { type: "string", enum: [...ACCOUNTS], description: "법무법인 경비로 가장 알맞은 계정과목" },
-      items: { type: "string", description: "산 것 한 줄 요약 (20자 이내)" },
-    },
-    required: ["is_receipt", "date", "amount", "vat", "merchant", "biz_no", "evidence_type", "paid_with", "account", "items"],
+// 구조화 출력(JSON 스키마)으로 받는다. 이 모델들은 tool_choice 강제(type "tool")를 받지 않음 (2026-12-04 400 확인)
+const RECEIPT_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    is_receipt: { type: "boolean", description: "영수증·카드전표·승차권 영수증·계산서·청첩장 등 지출 증빙이면 true" },
+    date: { type: "string", description: "결제(승인)일 YYYY-MM-DD. 이용일·출발일이 아니라 돈을 낸 날. 없으면 빈 문자열" },
+    amount: { type: "integer", description: "실제 결제한 합계 금액(원). 부가세 포함 최종 금액" },
+    vat: { type: "integer", description: "부가세 금액(적혀 있으면), 없으면 0" },
+    merchant: { type: "string", description: "가게·기관 이름 (예: 한국철도공사)" },
+    biz_no: { type: "string", description: "가맹점(판매자) 사업자등록번호 000-00-00000 (없으면 빈 문자열)" },
+    evidence_type: { type: "string", enum: [...EVIDENCE], description: "카드·간편결제 승인 영수증=카드전표, 현금영수증(소득공제/지출증빙)=현금영수증, 법원·관공서 수납 영수증=공공기관 영수증, 손으로 쓴 영수증·결제 방법 표시 없는 영수증=간이영수증" },
+    paid_with: { type: "string", enum: ["카드", "현금", "계좌이체", "모름"] },
+    account: { type: "string", enum: [...ACCOUNTS], description: "법무법인 경비로 가장 알맞은 계정과목 (기차·택시=여비교통비)" },
+    items: { type: "string", description: "산 것 한 줄 요약 20자 이내 (예: KTX 청주→광명)" },
   },
+  required: ["is_receipt", "date", "amount", "vat", "merchant", "biz_no", "evidence_type", "paid_with", "account", "items"],
+};
+const OCR_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: { receipts: { type: "array", items: RECEIPT_SCHEMA, description: "사진 한 장에 영수증이 여러 장이면 각각 하나씩" } },
+  required: ["receipts"],
 };
 
 function toBase64(bytes: Uint8Array): string {
@@ -208,31 +212,42 @@ export function cleanOcr(x: any): Ocr | null {
   };
 }
 
-export async function readReceipt(env: ExpEnv, bytes: Uint8Array, ctype: string, fetcher: typeof fetch = fetch): Promise<Ocr | null> {
-  if (!env.anthropicKey) return null;
+export async function readReceipts(env: ExpEnv, bytes: Uint8Array, ctype: string, fetcher: typeof fetch = fetch): Promise<Ocr[]> {
+  if (!env.anthropicKey) return [];
   const isPdf = ctype === "application/pdf";
   const isImg = /^image\/(jpeg|png|gif|webp)$/.test(ctype);
-  if (!isPdf && !isImg) return null;
-  if (bytes.length > (isPdf ? OCR_PDF_MAX : OCR_IMAGE_MAX)) return null;
+  if (!isPdf && !isImg) return [];
+  if (bytes.length > (isPdf ? OCR_PDF_MAX : OCR_IMAGE_MAX)) return [];
   const media = isPdf
     ? { type: "document", source: { type: "base64", media_type: "application/pdf", data: toBase64(bytes) } }
     : { type: "image", source: { type: "base64", media_type: ctype, data: toBase64(bytes) } };
   const r = await fetcher("https://api.anthropic.com/v1/messages", {
     method: "POST",
-    headers: { "x-api-key": env.anthropicKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+    headers: {
+      "x-api-key": env.anthropicKey, "anthropic-version": "2023-06-01", "content-type": "application/json",
+      "anthropic-beta": "server-side-fallback-2026-07-01",   // 안전 분류기가 거절하면 서버가 다른 모델로
+    },
     body: JSON.stringify({
-      model: env.ocrModel || "claude-sonnet-5-5",
-      max_tokens: 1024,
-      system: "당신은 한국 법무법인의 경비 영수증을 읽는 도우미입니다. 사진·스캔본에서 보이는 그대로 읽고, 추측한 값은 넣지 마세요. 연도가 두 자리면 20XX로 보세요.",
-      tools: [OCR_TOOL],
-      tool_choice: { type: "tool", name: "report_receipt" },
-      messages: [{ role: "user", content: [media, { type: "text", text: "이 증빙을 읽어 report_receipt 로 보고하세요." }] }],
+      model: env.ocrModel || "claude-opus-5-5",
+      max_tokens: 8000,
+      output_config: { effort: "medium", format: { type: "json_schema", schema: OCR_SCHEMA } },
+      fallbacks: "default",
+      system: "당신은 한국 법무법인의 경비 영수증을 읽는 도우미입니다. 사진이 돌아가 있거나 그림자가 져도 끝까지 읽으세요. " +
+        "보이는 그대로 읽고, 추측한 값은 넣지 마세요. 연도가 두 자리면 20XX로 보세요. 사진 한 장에 영수증이 여러 장이면 모두 따로 적으세요.",
+      messages: [{ role: "user", content: [media, { type: "text", text: "이 증빙에 든 영수증을 모두 읽어 주세요." }] }],
     }),
   });
-  if (!r.ok) { console.error("ocr http", r.status, (await r.text()).slice(0, 160)); return null; }
+  if (!r.ok) { console.error("ocr http", r.status, (await r.text()).slice(0, 200)); return []; }
   const j = await r.json();
-  const tu = (j?.content || []).find((b: any) => b?.type === "tool_use" && b?.name === "report_receipt");
-  return cleanOcr(tu?.input);
+  if (j?.stop_reason === "refusal" || j?.stop_reason === "max_tokens") { console.error("ocr stop", j?.stop_reason); return []; }
+  const txt = (j?.content || []).filter((b: any) => b?.type === "text").map((b: any) => b.text).join("");
+  let parsed: any = null;
+  try { parsed = JSON.parse(txt); } catch { console.error("ocr json", txt.slice(0, 120)); return []; }
+  return (Array.isArray(parsed?.receipts) ? parsed.receipts : []).map(cleanOcr)
+    .filter((o: Ocr | null): o is Ocr => !!o && o.is_receipt && (o.amount > 0 || !!o.date)).slice(0, 10);
+}
+export async function readReceipt(env: ExpEnv, bytes: Uint8Array, ctype: string, fetcher: typeof fetch = fetch): Promise<Ocr | null> {
+  return (await readReceipts(env, bytes, ctype, fetcher))[0] || null;
 }
 
 // ── 웍스로 말하기 ───────────────────────────────────────────────────────────
@@ -357,7 +372,8 @@ export async function onReceipt(env: ExpEnv, e: Ev, fetcher: typeof fetch = fetc
   let c = (await ins.json())[0] as Claim;
   const id = Number(c.id);
 
-  let ocr: Ocr | null = null, noOcr = false, dupeFile = false;
+  let ocr: Ocr | null = null, noOcr = false, dupeFile = false, extra: Ocr[] = [];
+  let fileRow: Record<string, unknown> | null = null;
   try {
     const f = await downloadAttachment(env, e.botId, e.fileId, fetcher, e.fileName);
     const sha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", f.bytes as BufferSource)))
@@ -372,12 +388,15 @@ export async function onReceipt(env: ExpEnv, e: Ev, fetcher: typeof fetch = fetc
     });
     if (!up.ok) throw new Error("보관 실패 " + up.status + " " + (await up.text()).slice(0, 120));
     await up.body?.cancel();
+    fileRow = { storage_path: path, file_name: f.name, content_type: f.ctype, size_bytes: f.bytes.length };
     const fr = await rest(env, "expense_file?on_conflict=file_id", {
       method: "POST", headers: { Prefer: "resolution=ignore-duplicates,return=minimal" },
-      body: JSON.stringify({ claim_id: id, file_id: e.fileId, storage_path: path, file_name: f.name, content_type: f.ctype, size_bytes: f.bytes.length, sha256: sha }),
+      body: JSON.stringify({ claim_id: id, file_id: e.fileId, sha256: sha, ...fileRow }),
     }, fetcher);
     await fr.body?.cancel();
-    ocr = await readReceipt(env, f.bytes, f.ctype, fetcher).catch((x) => { console.error("ocr fail", String(x?.message || x).slice(0, 120)); return null; });
+    const all = await readReceipts(env, f.bytes, f.ctype, fetcher).catch((x) => { console.error("ocr fail", String(x?.message || x).slice(0, 120)); return [] as Ocr[]; });
+    ocr = all[0] || null;
+    extra = all.slice(1);
     if (!ocr) noOcr = true;
   } catch (x) {
     console.error("expense file fail", String((x as Error)?.message || x).slice(0, 200));
@@ -397,11 +416,27 @@ export async function onReceipt(env: ExpEnv, e: Ev, fetcher: typeof fetch = fetc
   }
   c = await settle(env, c, { ocr, noOcr, dupeFile }, fetcher);
 
+  // 한 사진에 영수증이 여러 장: 장마다 따로 1건 (같은 사진을 증빙으로 같이 씀)
+  const made: Claim[] = [c];
+  for (const o of extra) {
+    const r2 = await rest(env, "expense_claim", {
+      method: "POST", headers: { Prefer: "return=representation" },
+      body: JSON.stringify({ works_user_id: e.userId, bot_id: e.botId, channel_id: e.channelId, status: "정보부족", ocr: o, memo: c.memo ?? null,
+        pay_method: c.pay_method ?? null }),
+    }, fetcher);
+    if (!r2.ok) { console.error("extra claim", r2.status); await r2.body?.cancel(); continue; }
+    const c2 = (await r2.json())[0] as Claim;
+    if (fileRow) await rest(env, "expense_file", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ claim_id: c2.id, ...fileRow }) }, fetcher).then((x) => x.body?.cancel());
+    made.push(await settle(env, c2, { ocr: o }, fetcher));
+  }
+
   const who = await personName(env, e.userId, fetcher);
-  const content = c.pay_method ? text(summaryText(c, who || "이름 미등록")) : payButtons(c, who || "이름 미등록");
-  await sendWorks(env, e.botId, { channelId: e.channelId }, content, fetcher);
+  for (const m of made) {
+    const content = m.pay_method ? text(summaryText(m, who || "이름 미등록")) : payButtons(m, who || "이름 미등록");
+    await sendWorks(env, e.botId, { channelId: e.channelId }, content, fetcher);
+  }
   if (!who) await sendWorks(env, e.botId, { channelId: e.channelId }, text("처음 올리셨네요. 이 방에 '이름 홍길동'처럼 이름을 한 번만 보내 주세요."), fetcher);
-  return "receipt:" + c.status;
+  return "receipt:" + made.map((m) => m.status).join(",");
 }
 
 // ── 글이 올라옴 ─────────────────────────────────────────────────────────────
