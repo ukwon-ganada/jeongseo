@@ -289,6 +289,30 @@ function payButtons(c: Claim, who: string) {
   };
 }
 
+// ── 한 사진에 영수증 여러 장: 장부는 장마다 1건(세무상 건별), 도우미 말은 한 번에 ──
+export function groupText(list: Claim[], who: string, ask: boolean): string {
+  const total = list.reduce((a, c) => a + Number(c.amount || 0), 0);
+  const pay = list[0]?.pay_method;
+  const head = `${ask ? "접수했어요" : "접수 완료"} · ${who} · 영수증 ${list.length}장 합계 ${won(total) === "금액 모름" ? "0원" : won(total)}`;
+  const lines = list.map((c, i) => `${i + 1}) ${md(c.spent_on)} ${c.merchant || "상호 모름"} ${won(c.amount)}${c.account ? " · " + c.account : ""}${(c.warnings || []).some((w) => !["날짜 못 읽음"].includes(w)) ? " ⚠" + (c.warnings || []).filter((w) => w !== "날짜 못 읽음").join("·") : ""}`);
+  const tail = ask ? "어떻게 결제하셨어요? (고르면 " + list.length + "장 모두에 적용)"
+    : pay ? (pay === "법인카드" ? "법인카드(환급 없음)" : pay + "(환급)") + " · 장마다 따로 장부에 올라가요" : "";
+  return [head, ...lines, tail].filter(Boolean).join("\n").slice(0, 950);
+}
+function groupButtons(list: Claim[], who: string) {
+  return { type: "button_template", contentText: groupText(list, who, true),
+    actions: PAYS.map((p) => ({ type: "message", label: p, postback: `gb|pay|${list[0].id}|${p}` })) };
+}
+// 같은 사진(저장 위치)을 증빙으로 쓰는 같은 사람의 미확정 건들
+async function groupOf(env: FileEnv, c: Claim, fetcher: typeof fetch): Promise<Claim[]> {
+  const f = (await rows(await rest(env, `expense_file?select=storage_path&claim_id=eq.${c.id}&limit=1`, {}, fetcher)))[0];
+  if (!f?.storage_path) return [c];
+  const ids = (await rows(await rest(env, `expense_file?select=claim_id&storage_path=eq.${enc(f.storage_path)}`, {}, fetcher))).map((x) => x.claim_id);
+  if (ids.length < 2) return [c];
+  const list = await rows(await rest(env, `expense_claim?select=*&order=id.asc&hidden=is.false&works_user_id=eq.${enc(String(c.works_user_id))}&id=in.(${ids.join(",")})`, {}, fetcher));
+  return list.length ? list : [c];
+}
+
 // ── 이름 ────────────────────────────────────────────────────────────────────
 async function personName(env: FileEnv, userId: string, fetcher: typeof fetch): Promise<string> {
   const p = await rows(await rest(env, `expense_people?select=name&works_user_id=eq.${enc(userId)}`, {}, fetcher));
@@ -431,8 +455,11 @@ export async function onReceipt(env: ExpEnv, e: Ev, fetcher: typeof fetch = fetc
   }
 
   const who = await personName(env, e.userId, fetcher);
-  for (const m of made) {
-    const content = m.pay_method ? text(summaryText(m, who || "이름 미등록")) : payButtons(m, who || "이름 미등록");
+  if (made.length > 1) {
+    const content = made.every((m) => m.pay_method) ? text(groupText(made, who || "이름 미등록", false)) : groupButtons(made, who || "이름 미등록");
+    await sendWorks(env, e.botId, { channelId: e.channelId }, content, fetcher);
+  } else {
+    const content = c.pay_method ? text(summaryText(c, who || "이름 미등록")) : payButtons(c, who || "이름 미등록");
     await sendWorks(env, e.botId, { channelId: e.channelId }, content, fetcher);
   }
   if (!who) await sendWorks(env, e.botId, { channelId: e.channelId }, text("처음 올리셨네요. 이 방에 '이름 홍길동'처럼 이름을 한 번만 보내 주세요."), fetcher);
@@ -503,7 +530,14 @@ export async function onText(env: ExpEnv, e: { botId: string; channelId: string;
     if (c0.status === "접수") return "memo:wait-ocr";       // 사진 처리 중 → 끝나면 메모까지 반영해 답함
     const before = c0.pay_method;
     const c = await settle(env, c0, { memo: m }, fetcher);
-    if (!before && c.pay_method) await say(summaryText(c, (await personName(env, e.userId, fetcher)) || "이름 미등록"));
+    const sibs = (await groupOf(env, c, fetcher)).filter((g) => g.id !== c.id && ["접수", "정보부족", "제출"].includes(String(g.status)));
+    const all: Claim[] = [c];
+    for (const g of sibs) {
+      const p0 = await patchClaim(env, Number(g.id), { memo: g.memo || m.text, ...(c.pay_method && !g.pay_method ? { pay_method: c.pay_method, reimburse: c.pay_method !== "법인카드" } : {}) }, fetcher);
+      all.push(await settle(env, p0, {}, fetcher));
+    }
+    const who = (await personName(env, e.userId, fetcher)) || "이름 미등록";
+    if (!before && c.pay_method) await say(all.length > 1 ? groupText(all.sort((a, b) => Number(a.id) - Number(b.id)), who, false) : summaryText(c, who));
     return "memo:attached";
   }
   if (noAmt && m.amount && /^[\d,\s원만천]+$/.test(t)) {
@@ -533,10 +567,15 @@ export async function onPay(env: ExpEnv, e: { botId: string; channelId: string; 
   if (!c) return "pay:none";
   if (c.works_user_id !== e.userId) return "pay:not-owner";     // 다른 사람 건 버튼은 무시
   if (!["접수", "정보부족", "제출"].includes(String(c.status))) return "pay:locked";
-  const n = await settle(env, await patchClaim(env, e.id, { pay_method: e.pay, reimburse: e.pay !== "법인카드" }, fetcher), {}, fetcher);
+  const group = (await groupOf(env, c, fetcher)).filter((g) => ["접수", "정보부족", "제출"].includes(String(g.status)));
+  const done: Claim[] = [];
+  for (const g of group.length ? group : [c]) {
+    done.push(await settle(env, await patchClaim(env, Number(g.id), { pay_method: e.pay, reimburse: e.pay !== "법인카드" }, fetcher), {}, fetcher));
+  }
   const who = (await personName(env, e.userId, fetcher)) || "이름 미등록";
-  await sendWorks(env, e.botId, { channelId: e.channelId }, text(summaryText(n, who).replace(/^접수했어요/, "접수 완료")), fetcher);
-  return "pay:" + n.status;
+  const msg = done.length > 1 ? groupText(done, who, false) : summaryText(done[0], who).replace(/^접수했어요/, "접수 완료");
+  await sendWorks(env, e.botId, { channelId: e.channelId }, text(msg), fetcher);
+  return "pay:" + done.map((d) => d.status).join(",");
 }
 
 // ── 입구: 경비 방의 모든 신호 ───────────────────────────────────────────────
