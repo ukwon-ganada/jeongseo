@@ -31,6 +31,7 @@ const BUCKET = "expense-receipts";
 const PAIR_MS = 5 * 60e3;       // 사진과 메모를 짝짓는 시간
 const OCR_IMAGE_MAX = 4_800_000; // Claude 이미지 한도(5MB) 안쪽
 const OCR_PDF_MAX = 20_000_000;
+const MAX_RECEIPTS = 40;          // 한 파일에서 나누는 최대 영수증 수 (12/4 스캔 PDF에 10장 넘게 있어 뒤쪽이 빠짐)
 
 async function rest(env: FileEnv, path: string, init: RequestInit = {}, fetcher: typeof fetch = fetch) {
   return fetcher(env.sbUrl + "/rest/v1/" + path, {
@@ -201,7 +202,7 @@ const RECEIPT_SCHEMA = {
   additionalProperties: false,
   properties: {
     is_receipt: { type: "boolean", description: "영수증·카드전표·승차권 영수증·계산서·청첩장 등 지출 증빙이면 true" },
-    date: { type: "string", description: "결제(승인)일 YYYY-MM-DD. 이용일·출발일이 아니라 돈을 낸 날. 없으면 빈 문자열" },
+    date: { type: "string", description: "결제(승인)일 YYYY-MM-DD. 이용일·출발일이 아니라 돈을 낸 날. 날짜 칸이 비어 있으면 수납 도장 날짜. 없으면 빈 문자열" },
     amount: { type: "integer", description: "실제 결제한 합계 금액(원). 부가세 포함 최종 금액" },
     vat: { type: "integer", description: "부가세 금액(적혀 있으면), 없으면 0" },
     merchant: { type: "string", description: "가게·기관 이름 (예: 한국철도공사)" },
@@ -272,11 +273,13 @@ export async function readReceipts(env: ExpEnv, bytes: Uint8Array, ctype: string
     },
     body: JSON.stringify({
       model: env.ocrModel || "claude-opus-5-5",
-      max_tokens: 8000,
+      max_tokens: 16000,   // 여러 장 스캔 PDF(영수증 수십 장)도 다 적도록
       output_config: { effort: "medium", format: { type: "json_schema", schema: OCR_SCHEMA } },
       fallbacks: "default",
       system: "당신은 한국 법무법인의 경비 영수증을 읽는 도우미입니다. 사진이 돌아가 있거나 그림자가 져도 끝까지 읽으세요. " +
-        "보이는 그대로 읽고, 추측한 값은 넣지 마세요. 연도가 두 자리면 20XX로 보세요. 사진 한 장에 영수증이 여러 장이면 모두 따로 적으세요.",
+        "보이는 그대로 읽고, 추측한 값은 넣지 마세요. 연도가 두 자리면 20XX로 보세요. 사진 한 장에 영수증이 여러 장이면 모두 따로 적으세요. " +
+        "여러 페이지 PDF는 모든 페이지의 영수증을 하나도 빠짐없이 적으세요. 손글씨 금액(예: ₩500)과 수납 도장에 찍힌 날짜도 읽으세요(인쇄된 날짜 칸이 비어 있으면 도장 날짜). " +
+        "은행·법원의 정부수입인지·송달료·수납 영수증은 공공기관 영수증이고, 인지대는 세금과공과, 송달료·열람복사는 지급수수료입니다.",
       messages: [{ role: "user", content: [media, { type: "text", text: "이 증빙에 든 영수증을 모두 읽어 주세요." }] }],
     }),
   });
@@ -287,7 +290,7 @@ export async function readReceipts(env: ExpEnv, bytes: Uint8Array, ctype: string
   let parsed: any = null;
   try { parsed = JSON.parse(txt); } catch { console.error("ocr json", txt.slice(0, 120)); return []; }
   return (Array.isArray(parsed?.receipts) ? parsed.receipts : []).map(cleanOcr)
-    .filter((o: Ocr | null): o is Ocr => !!o && o.is_receipt && (o.amount > 0 || !!o.date)).slice(0, 10);
+    .filter((o: Ocr | null): o is Ocr => !!o && o.is_receipt && (o.amount > 0 || !!o.date)).slice(0, MAX_RECEIPTS);
 }
 export async function readReceipt(env: ExpEnv, bytes: Uint8Array, ctype: string, fetcher: typeof fetch = fetch): Promise<Ocr | null> {
   return (await readReceipts(env, bytes, ctype, fetcher))[0] || null;
