@@ -36,7 +36,7 @@ Deno.test("경비 방 제목·버튼 값", () => {
 
 // ── 아주 작은 가짜 서버: PostgREST·저장소·웍스·Claude ──
 type Db = Record<string, any[]>;
-function fake(db: Db, opt: { title?: string; ocr?: any } = {}) {
+function fake(db: Db, opt: { title?: string; ocr?: any; ocrs?: any[] } = {}) {
   const sent: any[] = [];
   const calls: string[] = [];
   let seq = 100;
@@ -64,7 +64,10 @@ function fake(db: Db, opt: { title?: string; ocr?: any } = {}) {
       if (u.pathname.includes("/channels/")) return Response.json({ title: opt.title ?? "" });
     }
     if (u.host === "api.anthropic.com") {
-      return Response.json({ content: [{ type: "tool_use", name: "report_receipt", input: opt.ocr ?? {} }] });
+      const body = JSON.parse(String(init!.body));
+      if (body.tool_choice) return Response.json({ error: "forced tool not supported" }, { status: 400 });
+      const list = opt.ocrs ?? [opt.ocr ?? {}];
+      return Response.json({ stop_reason: "end_turn", content: [{ type: "thinking", thinking: "" }, { type: "text", text: JSON.stringify({ receipts: list }) }] });
     }
     if (u.pathname.startsWith("/storage/")) return new Response("{}", { status: 200 });
     const table = u.pathname.split("/").pop()!;
@@ -184,4 +187,16 @@ Deno.test("경비 방 신호는 사건 연결·사건 파일 보관을 하지 �
   delete (globalThis as any).EdgeRuntime;
   assert(!calls.some((c) => c.includes("works_room_case") || c.includes("case_file")), calls.join("\n"));
   assertEquals(db.expense_claim.length, 1);
+});
+
+Deno.test("사진 한 장에 영수증 두 장 → 2건, 같은 사진을 증빙으로", async () => {
+  const db: Db = { expense_people: [{ works_user_id: "u1", name: "석원" }] };
+  const { f, sent } = fake(db, { ocrs: [
+    { date: "2026-12-01", amount: 15200, merchant: "한국철도공사", biz_no: "314-82-10024", evidence_type: "카드전표", paid_with: "카드", account: "여비교통비", items: "ITX 청주→광명" },
+    { date: "2026-11-18", amount: 15000, merchant: "한국철도공사", biz_no: "314-82-10024", evidence_type: "카드전표", paid_with: "카드", account: "여비교통비", items: "KTX 광명→청주" },
+  ] });
+  assertEquals(await handleExpenseEvent(ENV, msg({ type: "image", fileId: "F7" }), "B", f), "receipt:정보부족,정보부족");
+  assertEquals(db.expense_claim.map((c) => [c.amount, c.spent_on, c.period]), [[15200, "2026-12-01", "2026-12"], [15000, "2026-11-18", "2026-11"]]);
+  assertEquals(db.expense_file.map((x) => x.claim_id), db.expense_claim.map((c) => c.id));
+  assertEquals(sent.filter((s) => s.type === "button_template").length, 2);
 });
