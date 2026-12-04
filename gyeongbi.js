@@ -20,7 +20,8 @@
 
   var ROOT = 'gbScreen', STYLE = 'gb-style', BUCKET = 'expense-receipts';
   var ACCOUNTS = ['여비교통비', '복리후생비', '기업업무추진비', '지급수수료', '세금과공과', '통신비', '도서인쇄비', '소모품비', '차량유지비', '교육훈련비', '기타'];
-  var PAYS = ['개인카드', '개인현금', '법인카드'];
+  var PAYS = ['개인카드', '개인현금', '법인카드', '법인현금'];
+  function isCorp(p) { return p === '법인카드' || p === '법인현금'; }   // 법인 돈 → 이체 안 함, 세무 증빙만
   var EVIDENCE = ['카드전표', '현금영수증', '세금계산서', '계산서', '간이영수증', '청첩장·부고', '공공기관 영수증', '기타'];
   var PENDING = ['접수', '정보부족', '제출'];
   var KEEP_WARN = ['중복 의심', '메모 금액과 다름', '날짜 못 읽음', '자동 읽기 못함', '마감 후 접수'];
@@ -320,7 +321,7 @@
     ['spent_on', 'merchant', 'biz_no', 'account', 'pay_method', 'evidence_type', 'case_no', 'memo'].forEach(function (k) { var v = f.elements[k].value.trim(); o[k] = v || null; });
     var a = f.elements.amount.value.trim(); o.amount = a === '' ? null : Math.max(0, Math.round(Number(a)));
     if (o.spent_on) o.period = o.spent_on.slice(0, 7);
-    if (o.pay_method) o.reimburse = o.pay_method !== '법인카드';
+    if (o.pay_method) o.reimburse = !isCorp(o.pay_method);
     return o;
   }
 
@@ -348,8 +349,8 @@
   async function approve(id) {
     var c = await save(id, '승인 전 저장'); if (!c) return;
     if (!c.amount || !c.spent_on || !c.pay_method || !c.account) { toast('날짜·금액·결제·계정과목을 채워야 승인할 수 있어요'); render(); return; }
-    var n = await update(id, { status: '승인', reviewed_at: new Date().toISOString(), reject_reason: null, reimburse: c.pay_method !== '법인카드' }, '승인');
-    if (n) { toast(n.reimburse ? '승인 · 이체 탭에 올렸어요' : '승인 · 법인카드라 환급 없음'); S.sel = null; render(); syncBadgeFromState(); }
+    var n = await update(id, { status: '승인', reviewed_at: new Date().toISOString(), reject_reason: null, reimburse: !isCorp(c.pay_method) }, '승인');
+    if (n) { toast(n.reimburse ? '승인 · 이체 탭에 올렸어요' : '승인 · 법인 결제라 이체 없음 (세무 증빙만)'); S.sel = null; render(); syncBadgeFromState(); }
   }
 
   async function reject(id) {
@@ -475,21 +476,21 @@
   function accountRows(list) {
     var by = {};
     list.forEach(function (c) {
-      var k = c.account || '기타', o = by[k] = by[k] || { '계정과목': k, '건수': 0, '합계': 0, '법인카드': 0, '개인 결제(환급)': 0, '확인 필요 건수': 0 };
+      var k = c.account || '기타', o = by[k] = by[k] || { '계정과목': k, '건수': 0, '합계': 0, '법인카드': 0, '법인현금': 0, '개인 결제(환급)': 0, '확인 필요 건수': 0 };
       o['건수']++; o['합계'] += Number(c.amount || 0);
-      if (c.pay_method === '법인카드') o['법인카드'] += Number(c.amount || 0); else o['개인 결제(환급)'] += Number(c.amount || 0);
+      if (isCorp(c.pay_method)) o[c.pay_method] += Number(c.amount || 0); else o['개인 결제(환급)'] += Number(c.amount || 0);
       if ((c.warnings || []).length) o['확인 필요 건수']++;
     });
     var rows = ACCOUNTS.filter(function (a) { return by[a]; }).map(function (a) { return by[a]; });
-    rows.push({ '계정과목': '합계', '건수': list.length, '합계': sum(list), '법인카드': sum(list.filter(function (c) { return c.pay_method === '법인카드'; })), '개인 결제(환급)': sum(list.filter(function (c) { return c.pay_method !== '법인카드'; })), '확인 필요 건수': list.filter(function (c) { return (c.warnings || []).length; }).length });
+    rows.push({ '계정과목': '합계', '건수': list.length, '합계': sum(list), '법인카드': sum(list.filter(function (c) { return c.pay_method === '법인카드'; })), '법인현금': sum(list.filter(function (c) { return c.pay_method === '법인현금'; })), '개인 결제(환급)': sum(list.filter(function (c) { return !isCorp(c.pay_method); })), '확인 필요 건수': list.filter(function (c) { return (c.warnings || []).length; }).length });
     return rows;
   }
   function personRows(list) {
     var by = {};
     list.forEach(function (c) {
-      var o = by[cKey(c)] = by[cKey(c)] || { '이름': nameOf(cKey(c)), '구분': kindOf(cKey(c)), '건수': 0, '합계': 0, '환급액': 0, '이체완료액': 0, '법인카드': 0 };
+      var o = by[cKey(c)] = by[cKey(c)] || { '이름': nameOf(cKey(c)), '구분': kindOf(cKey(c)), '건수': 0, '합계': 0, '환급액': 0, '이체완료액': 0, '법인 결제': 0 };
       var a = Number(c.amount || 0); o['건수']++; o['합계'] += a;
-      if (c.reimburse) { o['환급액'] += a; if (c.status === '이체완료') o['이체완료액'] += a; } else o['법인카드'] += a;
+      if (c.reimburse) { o['환급액'] += a; if (c.status === '이체완료') o['이체완료액'] += a; } else o['법인 결제'] += a;
     });
     return Object.keys(by).map(function (k) { return by[k]; }).sort(function (a, b) { return a['이름'].localeCompare(b['이름'], 'ko'); });
   }
@@ -499,8 +500,8 @@
     return ws;
   }
   var H_DETAIL = ['번호', '결제일', '이름', '구분', '계정과목', '상호', '사업자번호', '증빙', '결제수단', '금액', '부가세', '환급', '상태', '이체일', '사건번호', '메모', '확인 필요', '증빙 파일'];
-  var H_ACC = ['계정과목', '건수', '합계', '법인카드', '개인 결제(환급)', '확인 필요 건수'];
-  var H_PER = ['이름', '구분', '건수', '합계', '환급액', '이체완료액', '법인카드'];
+  var H_ACC = ['계정과목', '건수', '합계', '법인카드', '법인현금', '개인 결제(환급)', '확인 필요 건수'];
+  var H_PER = ['이름', '구분', '건수', '합계', '환급액', '이체완료액', '법인 결제'];
 
   async function download() {
     if (S.busy) return;

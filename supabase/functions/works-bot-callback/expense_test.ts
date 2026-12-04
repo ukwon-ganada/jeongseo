@@ -117,7 +117,7 @@ Deno.test("사진 → AI 읽기 → 결제수단 버튼 → 누르면 제출", a
   assertEquals([c.amount, c.spent_on, c.merchant, c.biz_no, c.account, c.period], [12000, "2026-12-03", "OO식당", "123-45-67890", "복리후생비", "2026-12"]);
   assertEquals(db.expense_file.length, 1);
   assertEquals(sent[0].type, "button_template");
-  assertEquals(sent[0].actions.map((a: any) => a.label), ["개인카드", "개인현금", "법인카드"]);
+  assertEquals(sent[0].actions.map((a: any) => a.label), ["개인카드", "개인현금", "법인카드", "법인현금"]);
   // 다른 사람이 누르면 무시
   assertEquals(await handleExpenseEvent(ENV, msg({ type: "text", text: "개인카드", postback: `gb|pay|${c.id}|개인카드` }, "u2"), "B", f), "pay:not-owner");
   assertEquals(await handleExpenseEvent(ENV, msg({ type: "text", text: "개인카드", postback: `gb|pay|${c.id}|개인카드` }), "B", f), "pay:제출");
@@ -294,4 +294,30 @@ Deno.test("AI 대화: '이건 이예나 변호사가 이용한 내역이야' →
   };
   assertEquals(await handleExpenseEvent(ENV, msg({ type: "text", text: "서석원이 아니라 이건 이예나 변호사가 이용한 내역이야" }), "B", f2), "spender:2");
   assertEquals(db.expense_claim.map((c) => [c.spender, c.memo ?? null]), [["이예나", null], ["이예나", null]]);
+});
+
+Deno.test("직원 경비 방: '직원 경비방 지정' → 이 방 영수증은 모두 법인현금(이체 없음), 원래 경비 방은 그대로", async () => {
+  _resetExpenseCache();
+  const db: Db = { lw_settings: [{ key: "expense_channel_id", value: "EXP" }], expense_people: [{ works_user_id: "u1", name: "석원" }, { works_user_id: "u9", name: "박직원" }] };
+  const { f, sent } = fake(db, { ocrs: [
+    { date: "2026-12-02", amount: 10000, merchant: "청주지방법원", evidence_type: "공공기관 영수증", paid_with: "현금", account: "지급수수료", items: "열람복사" },
+    { date: "2026-12-02", amount: 9000, merchant: "김밥집", evidence_type: "현금영수증", paid_with: "현금", account: "복리후생비", items: "점심" },
+  ] });
+  const inCash = (content: any) => ({ type: "message", source: { userId: "u9", channelId: "CASH" }, content });
+  const body = (ev: any) => JSON.stringify({ ...ev });
+  // 다른 방에서 그냥 사진은 무시, 지정하면 그 방이 직원 방
+  assertEquals(await isExpenseRoom(ENV, inCash({ type: "image", fileId: "X" }), "B", f), false);
+  assert(await isExpenseRoom(ENV, inCash({ type: "text", text: "직원 경비방 지정" }), "B", f));
+  assertEquals(db.lw_settings.find((r) => r.key === "expense_cash_channel_id")?.value, "CASH");
+  assertEquals(await handleExpenseEvent(ENV, inCash({ type: "text", text: "직원 경비방 지정" }), "B", f), "cash-room-set");
+  assert(await isExpenseRoom(ENV, inCash({ type: "image", fileId: "F18" }), "B", f));
+  await handleExpenseEvent(ENV, inCash({ type: "image", fileId: "F18" }), "B", f);
+  assertEquals(db.expense_claim.map((c) => [c.pay_method, c.reimburse]), [["법인현금", false], ["법인현금", false]]);
+  assert(String(sent.at(-1).text).includes("법인현금(환급 없음)"));
+  // 원래 경비 방: 현금은 개인현금(이체 대상)
+  await handleExpenseEvent(ENV, msg({ type: "image", fileId: "F19" }), "B", f);
+  assertEquals(db.expense_claim.slice(2).map((c) => [c.pay_method, c.reimburse]), [["개인현금", true], ["개인현금", true]]);
+  assertEquals(parseMemo("열람복사 시재 10000").pay, "법인현금");
+  void body;
+  _resetExpenseCache();
 });
