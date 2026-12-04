@@ -743,6 +743,7 @@ export async function handleExpenseEvent(env: ExpEnv, ev: any, botId: string, fe
   const content = ev?.content || {};
   if (!botId) return "no-bot";
   if (ev?.type === "join" || ev?.type === "joined") {
+    if (channelId && channelId === await cashChannel(env, fetcher)) return "join:quiet";   // 직원 경비 방은 안내 없이 (12/4 석원)
     await sendWorks(env, botId, { channelId }, text(
       "경비 도우미예요. 영수증 사진이나 PDF를 올리고 한 줄 메모를 보내 주세요.\n예) 야근 식대 12000 개인카드 · 택시 15000 개인카드\n" +
       "· 처음이면 '이름 홍길동'\n· 이번 달 내 내역은 '내 내역'\n· 잘못 올렸으면 '취소' 또는 '15200 취소'\n· 궁금한 건 그냥 물어보세요"), fetcher);

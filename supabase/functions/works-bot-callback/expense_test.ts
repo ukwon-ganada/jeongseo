@@ -320,6 +320,10 @@ Deno.test("직원 경비 방: '직원 경비방 지정' → 이 방 영수증은
   // 원래 경비 방: 현금은 개인현금(이체 대상)
   await handleExpenseEvent(ENV, msg({ type: "image", fileId: "F19" }), "B", f);
   assertEquals(db.expense_claim.slice(2).map((c) => [c.pay_method, c.reimburse]), [["개인현금", true], ["개인현금", true]]);
+  // 직원 방은 사람이 들어와도 사용법 안내 없음
+  const n0 = sent.length;
+  assertEquals(await handleExpenseEvent(ENV, { type: "joined", source: { userId: "u7", channelId: "CASH" } }, "B", f), "join:quiet");
+  assertEquals(sent.length, n0);
   assertEquals(parseMemo("열람복사 시재 10000").pay, "법인현금");
   void body;
   _resetExpenseCache();
