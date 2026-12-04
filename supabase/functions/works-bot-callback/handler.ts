@@ -17,6 +17,9 @@
 //      사건번호로 바뀌면 로웨어 사건과 합친다 (inv_case.ts). 제목 변경 신호는 웍스가 주지 않아서
 //      하루 몇 번(pg_cron, x-cron-secret) + 그 방에서 메뉴·파일이 올 때 제목을 다시 읽는다.
 //
+//    · '경비' 방(lw_settings.expense_channel_id)은 사건방이 아니다: 영수증 사진·PDF·메모를 경비정산으로
+//      모으고(expense.ts), 사건 연결·사건 파일 보관·AI 일정 뽑기는 하지 않는다.
+//
 //  보안: 웍스가 보낸 것인지 X-WORKS-Signature(봇 시크릿 HMAC-SHA256, Base64)로 확인.
 //
 //  필요한 시크릿:
@@ -33,6 +36,7 @@ import { saveRoomFile } from "./room_file.ts";
 import { linkPicked, linkRoomAnyBot, relinkRoom } from "./room_link.ts";
 import { handleRoomText } from "./room_chat.ts";
 import { backfillHold, recheckAll, recheckLinked, recheckRoom, refreshRoomTitles } from "./inv_case.ts";
+import { handleExpenseEvent, isExpenseRoom } from "./expense.ts";
 
 // 우리 봇: 운영 봇(사건관리 도우미), 시험봇(정서 시험봇)
 export const BOT_IDS = ["12905890", "13580302"];
@@ -70,6 +74,7 @@ type Env = {
   sbUrl: string; sbKey: string; botSecret: string; botSecrets?: string[];
   clientId?: string; clientSecret?: string; serviceAccount?: string; privateKey?: string;
   anthropicKey?: string; chatModel?: string; chatBots?: string[]; invChatBots?: string[]; invChatModel?: string;
+  expenseOcrModel?: string;
 };
 
 // 응답(200)을 먼저 보내고 뒤에서 계속 일하기 (Supabase Edge Runtime)
@@ -156,6 +161,18 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
   const channelId = ev?.source?.channelId;
   // 시험 단계: 웍스가 보내는 모양 확인용 (내용·이름은 남기지 않음)
   console.log("event", ev?.type, Object.keys(ev || {}).join(","), "content:", ev?.content?.type || "", Object.keys(ev?.content || {}).join(","), typeof data === "string" ? data.slice(0, 30) : "", channelId ? "has-channel" : "no-channel");
+
+  // 경비 방: 여기서 끝 (사건 연결·파일 보관·AI 일정 뽑기 안 함). 사진 받기·AI 읽기가 길어 응답 뒤에
+  if (channelId) {
+    const botId = req.headers.get("x-works-botid") || String(ev?.botId || "");
+    const isExp = await isExpenseRoom(env, ev, botId, fetcher).catch((e) => { console.error("expense room check", String(e?.message || e).slice(0, 120)); return false; });
+    if (isExp) {
+      background(handleExpenseEvent({ ...env, ocrModel: env.expenseOcrModel }, ev, botId, fetcher)
+        .then((r) => console.log("expense", r))
+        .catch((e) => console.error("expense fail", String(e?.message || e).slice(0, 200))));
+      return new Response("ok");
+    }
+  }
 
   if (ev?.type === "postback" && data === POSTBACK_ROOM_CASE && userId && channelId) {
     // 한 방에 사건이 여럿이면 주 사건(상급심)을 연다

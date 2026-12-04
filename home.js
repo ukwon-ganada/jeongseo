@@ -40,7 +40,8 @@ var MENU = {
   appeal:        { kicker: '소송 · 불복', name: '항소·상고장',   desc: '판결에 불복해 다시 다퉈요(민가사 AI 취지작성).', icon: 'check',   action: 'goHangso()', ai: true },
   caseManager:   { kicker: '사건 · 관리', name: '사건 관리',     desc: '진행 중인 사건을 한눈에 관리해요.', icon: 'grid',    action: 'goCaseManager()' },
   agreement:     { kicker: '합의 · 조정', name: '합의서 작성',   desc: '합의서 및 처벌불원서를 작성해요.',   icon: 'users',   action: 'goAgreement()', since: '2026-07-23' },
-  sasiljo:       { kicker: '조회 · 통신', name: '사실조회신청서', desc: '통신사에 가입자 인적사항을 조회해요(통신사 자동선택).', icon: 'doc', action: 'goSasiljo()', since: '2026-07-24' }
+  sasiljo:       { kicker: '조회 · 통신', name: '사실조회신청서', desc: '통신사에 가입자 인적사항을 조회해요(통신사 자동선택).', icon: 'doc', action: 'goSasiljo()', since: '2026-07-24' },
+  gyeongbi:      { kicker: '회계 · 경비', name: '경비정산',     desc: '웍스 경비 방 영수증 확인·이체·세무사 자료(회계 계정).', icon: 'list', action: 'openExpense()', since: '2026-12-04' }
 };
 
 /* ── ② 화면별 진열 순서 (+ 화면마다 다른 글자는 여기서 지정) ──
@@ -82,7 +83,8 @@ var MORE_ORDER = [
   { id: 'chamgo', name: '참고자료', desc: '탄원서·반성문·합의서 등 (AI 본문작성)' },
   { id: 'agreement', name: '합의서 작성', desc: '합의서 및 처벌불원서' },
   { id: 'sasiljo', name: '사실조회신청서', desc: '통신사 가입자 인적사항 조회' },
-  { id: 'dojang' }
+  { id: 'dojang' },
+  { id: 'gyeongbi', desc: '회계 담당용 · 승인·이체는 PC 권장' }
 ];
 
 /* ── 공통: 항목의 최종 이름/설명 계산 (덮어쓰기 반영) ── */
@@ -242,8 +244,8 @@ function closeSettingsMenu() { var m = document.getElementById('settingsMenu'); 
 // 국선 알림이 있으면 햄버거에 빨간 점 표시(닫힌 메뉴 안의 알림을 알림)
 function hpSyncMenuDot() {
   var dot = document.getElementById('hp-ham-dot'); if (!dot) return;
-  var g = document.getElementById('hp-badge-gukseon');
-  dot.hidden = !(g && !g.hidden);
+  var g = document.getElementById('hp-badge-gukseon'), e = document.getElementById('hp-badge-gyeongbi');
+  dot.hidden = !((g && !g.hidden) || (e && !e.hidden));
 }
 if (typeof window !== 'undefined') window.hpSyncMenuDot = hpSyncMenuDot;
 if (typeof document !== 'undefined') {
