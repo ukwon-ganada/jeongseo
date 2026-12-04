@@ -611,12 +611,17 @@ export async function cancelBySpeech(env: ExpEnv, userId: string, t: string, fet
 export function looksLikeTalk(t: string): boolean {
   if (CANCEL_WORD.test(t)) return true;
   if (/[?？]\s*$/.test(t)) return true;
-  return /(안녕|고마워|감사|도움말|사용법|어떻게|뭐야|뭐예요|뭔가요|되나요|되니|돼\?|가능해|할\s*수\s*있|알려\s*줘|알려\s*주세요|얼마야|얼마예요)/.test(t);
+  return /(아니라|아니고|잘못|바꿔|고쳐|수정|변경|대신|이용한|사용한|쓴\s*(거|것)|썼|안녕|고마워|감사|도움말|사용법|어떻게|뭐야|뭐예요|뭔가요|되나요|되니|돼\?|가능해|할\s*수\s*있|알려\s*줘|알려\s*주세요|얼마야|얼마예요)/.test(t);
 }
 
 const TALK_SCHEMA = {
-  type: "object", additionalProperties: false, required: ["reply", "cancel_ids"],
-  properties: { reply: { type: "string" }, cancel_ids: { type: "array", items: { type: "integer" } } },
+  type: "object", additionalProperties: false, required: ["reply", "cancel_ids", "spender_ids", "spender_name"],
+  properties: {
+    reply: { type: "string" },
+    cancel_ids: { type: "array", items: { type: "integer" } },
+    spender_ids: { type: "array", items: { type: "integer" }, description: "실제로 쓴 사람을 바꿀 건 번호" },
+    spender_name: { type: "string", description: "실제로 쓴 사람 이름(직함 빼고, 예: 이예나). 올린 사람 본인으로 되돌리면 '본인'. 바꿀 게 없으면 빈 문자열" },
+  },
 };
 const HELP = "영수증 사진이나 PDF를 올리고 한 줄 메모(예: 야근 식대 12000 개인카드)를 보내 주세요.\n" +
   "· 지우기: '취소'(방금 건) · '15200 취소' · '12월 1일 건 취소' · '방금 거 전부 취소'\n· 이번 달 내역: '내 내역'\n· 이름 등록: '이름 홍길동'";
@@ -637,7 +642,7 @@ export async function talk(env: ExpEnv, userId: string, t: string, fetcher: type
         fallbacks: "default",
         system: "당신은 법무법인 정서의 네이버웍스 '경비 방' 도우미입니다. 직원이 영수증을 올려 경비를 정산합니다. " +
           "짧고 친절한 존댓말로 2~4줄 안에 답하세요. 회사 경비·영수증·세무 처리와 상관없는 부탁은 정중히 이 방에서는 경비만 도와드린다고 하세요.\n" +
-          "사용자가 특정 건을 취소·삭제해 달라고 분명히 말하면, 아래 목록에서 해당하는 건의 번호를 cancel_ids 에 넣으세요. '사진 잘못 올렸어'·'방금 거'처럼 말하면 가장 최근에 올린 건(목록 맨 위, 올린 시각이 같은 건 모두)입니다. '모두·전부'면 조건에 맞는 건을 모두 넣으세요. 날짜는 '올린/올렸던'이면 올린 날, 그 밖에는 사용일 기준입니다. 어느 건인지 애매하면 넣지 말고 되물으세요. 그 밖에는 빈 배열.\n" +
+          "사용자가 특정 건을 취소·삭제해 달라고 분명히 말하면, 아래 목록에서 해당하는 건의 번호를 cancel_ids 에 넣으세요. '사진 잘못 올렸어'·'방금 거'처럼 말하면 가장 최근에 올린 건(목록 맨 위, 올린 시각이 같은 건 모두)입니다. 올린 사람이 아니라 다른 사람이 쓴 경비라고 하면(예: '이건 이예나 변호사가 이용한 내역이야') 해당 건 번호를 spender_ids 에, 그 사람 이름을 spender_name 에 넣으세요. '이건·이 사진'은 가장 최근에 올린 건들입니다. '모두·전부'면 조건에 맞는 건을 모두 넣으세요. 날짜는 '올린/올렸던'이면 올린 날, 그 밖에는 사용일 기준입니다. 어느 건인지 애매하면 넣지 말고 되물으세요. 그 밖에는 빈 배열.\n" +
           "이 방에서 쓸 수 있는 말:\n" + HELP + "\n결제수단은 영수증에서 자동으로 봅니다(법인카드는 새마을금고 카드뿐, 다른 카드는 개인카드, 현금영수증은 개인현금). 안 보이면 버튼으로 묻고, 메모에 쓰면 메모가 우선입니다. 법인카드로 낸 건은 원래 이 방에 올릴 필요가 없습니다. 확인·이체는 회계 담당이 합니다.",
         messages: [{ role: "user", content: `오늘은 ${md(kstNow().slice(0, 10))}입니다.\n내가 올린 취소 가능한 건:\n${list}\n\n내 말: ${t}` }],
       }),
@@ -651,6 +656,15 @@ export async function talk(env: ExpEnv, userId: string, t: string, fetcher: type
     if (pick.length) {
       await cancelClaims(env, pick, fetcher);
       return { reply: `취소했어요 · ${pick.map(shortLine).join(", ")}`, tag: "cancel:" + pick.length };
+    }
+    const sIds = new Set((Array.isArray(out?.spender_ids) ? out.spender_ids : []).map(Number));
+    const sName = String(out?.spender_name || "").replace(/\s*(변호사|사무장|실장|과장|대리|주임|님)$/g, "").trim().slice(0, 20);
+    const sPick = open.filter((c) => sIds.has(Number(c.id)));
+    if (sPick.length && sName) {
+      const back = sName === "본인";
+      for (const c of sPick) await patchClaim(env, Number(c.id), { spender: back ? null : sName }, fetcher);
+      const total = won(sPick.reduce((a, c) => a + Number(c.amount || 0), 0));
+      return { reply: back ? `올린 분 경비로 되돌렸어요 · ${sPick.length}건 ${total}` : `${sName} 님 경비로 바꿨어요 · ${sPick.length}건 ${total}\n${sPick.map(shortLine).join("\n")}\n환급은 ${sName} 님 앞으로 잡혀요.`, tag: "spender:" + sPick.length };
     }
     const reply = String(out?.reply || "").trim().slice(0, 600);
     return { reply: reply || HELP, tag: "talk" };
