@@ -279,3 +279,19 @@ Deno.test("결제수단 자동: 새마을금고 카드만 법인카드, 다른 �
   await handleExpenseEvent(ENV, msg({ type: "image", fileId: "F15" }), "B", f);
   assertEquals(db.expense_claim.map((c) => [c.pay_method, c.reimburse]), [["법인카드", false], ["개인카드", true], ["개인현금", true]]);
 });
+
+Deno.test("AI 대화: '이건 이예나 변호사가 이용한 내역이야' → 쓴 사람 바꿈", async () => {
+  const db: Db = { expense_people: [{ works_user_id: "u1", name: "석원" }] };
+  const { f } = fake(db, { ocrs: [
+    { date: "2026-12-01", amount: 15200, merchant: "한국철도공사", evidence_type: "카드전표", paid_with: "카드", account: "여비교통비" },
+    { date: "2026-11-18", amount: 15000, merchant: "한국철도공사", evidence_type: "카드전표", paid_with: "카드", account: "여비교통비" },
+  ] });
+  await handleExpenseEvent(ENV, msg({ type: "image", fileId: "F16" }), "B", f);
+  const ids = db.expense_claim.map((c) => c.id);
+  const f2: typeof fetch = async (input, init) => {
+    if (new URL(String(input)).host === "api.anthropic.com") return Response.json({ stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({ reply: "", cancel_ids: [], spender_ids: ids, spender_name: "이예나 변호사" }) }] });
+    return f(input, init);
+  };
+  assertEquals(await handleExpenseEvent(ENV, msg({ type: "text", text: "서석원이 아니라 이건 이예나 변호사가 이용한 내역이야" }), "B", f2), "spender:2");
+  assertEquals(db.expense_claim.map((c) => [c.spender, c.memo ?? null]), [["이예나", null], ["이예나", null]]);
+});
