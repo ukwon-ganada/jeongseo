@@ -220,3 +220,42 @@ Deno.test("여러 장 사진 뒤 메모로 결제수단 → 모두에 적용, �
   assertEquals(sent.length, 2);
   assert(String(sent[1].text).includes("영수증 3장 합계 18,000원"));
 });
+
+Deno.test("같은 날 같은 금액(왕복 교통비)은 중복 의심이 아니다", async () => {
+  const db: Db = { expense_people: [{ works_user_id: "u1", name: "석원" }] };
+  const { f } = fake(db, { ocrs: [
+    { date: "2026-12-01", amount: 15200, merchant: "한국철도공사", evidence_type: "카드전표", account: "여비교통비" },
+    { date: "2026-12-01", amount: 15200, merchant: "한국철도공사", evidence_type: "카드전표", account: "여비교통비" },
+  ] });
+  await handleExpenseEvent(ENV, msg({ type: "image", fileId: "F9" }), "B", f);
+  assertEquals(db.expense_claim.map((c) => c.warnings.includes("중복 의심")), [false, false]);
+});
+
+Deno.test("말로 하는 취소: '15200도 취소해줘'", async () => {
+  const db: Db = { expense_people: [{ works_user_id: "u1", name: "석원" }] };
+  const { f, sent } = fake(db, { ocrs: [
+    { date: "2026-12-01", amount: 15200, merchant: "한국철도공사", evidence_type: "카드전표", account: "여비교통비" },
+    { date: "2026-11-18", amount: 15000, merchant: "한국철도공사", evidence_type: "카드전표", account: "여비교통비" },
+  ] });
+  await handleExpenseEvent(ENV, msg({ type: "image", fileId: "F10" }), "B", f);
+  assertEquals(await handleExpenseEvent(ENV, msg({ type: "text", text: "15200도 취소해줘" }), "B", f), "cancel:1");
+  assertEquals(db.expense_claim.map((c) => c.status === "취소"), [true, false]);
+  assert(String(sent.at(-1).text).includes("15,200원"));
+  assertEquals(await handleExpenseEvent(ENV, msg({ type: "text", text: "9999원 취소" }), "B", f), "cancel:notfound");
+});
+
+Deno.test("AI 대화: 애매한 취소는 AI가 고른 번호만, 질문엔 대답", async () => {
+  const db: Db = { expense_people: [{ works_user_id: "u1", name: "석원" }] };
+  const { f } = fake(db, { ocr: { date: "2026-12-01", amount: 9000, merchant: "A", evidence_type: "카드전표", account: "복리후생비" } });
+  await handleExpenseEvent(ENV, msg({ type: "image", fileId: "F11" }), "B", f);
+  const id = db.expense_claim[0].id;
+  let answer: any = { reply: "네", cancel_ids: [id, 99999] };
+  const f2: typeof fetch = async (input, init) => {
+    if (new URL(String(input)).host === "api.anthropic.com") return Response.json({ stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify(answer) }] });
+    return f(input, init);
+  };
+  assertEquals(await handleExpenseEvent(ENV, msg({ type: "text", text: "사진 잘못 올렸어 취소해줘 다시 올릴게" }), "B", f2), "cancel:1");
+  assertEquals(db.expense_claim[0].status, "취소");
+  answer = { reply: "법인카드면 환급 없이 바로 제출돼요.", cancel_ids: [] };
+  assertEquals(await handleExpenseEvent(ENV, msg({ type: "text", text: "법인카드로 낸 건 어떻게 돼?" }), "B", f2), "talk");
+});
