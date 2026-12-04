@@ -49,6 +49,7 @@ function fake(db: Db, opt: { title?: string; ocr?: any; ocrs?: any[] } = {}) {
     if (op === "is") return val === "null" ? cur == null : String(cur) === val;
     if (op === "gte") return String(cur) >= val;
     if (op === "not") return cur != null;
+    if (op === "in") return val.replace(/^\(|\)$/g, "").split(",").includes(String(cur ?? ""));
     return true;
   };
   const filt = (rows: any[], u: URL) => rows.filter((r) => [...u.searchParams].every(([k, v]) =>
@@ -109,7 +110,7 @@ const msg = (content: any, user = "u1") => ({ type: "message", source: { userId:
 
 Deno.test("사진 → AI 읽기 → 결제수단 버튼 → 누르면 제출", async () => {
   const db: Db = { expense_people: [{ works_user_id: "u1", name: "김OO" }] };
-  const { f, sent } = fake(db, { ocr: { is_receipt: true, date: "2026-12-03", amount: 12000, vat: 1091, merchant: "OO식당", biz_no: "1234567890", evidence_type: "카드전표", paid_with: "카드", account: "복리후생비", items: "식사" } });
+  const { f, sent } = fake(db, { ocr: { is_receipt: true, date: "2026-12-03", amount: 12000, vat: 1091, merchant: "OO식당", biz_no: "1234567890", evidence_type: "간이영수증", paid_with: "모름", account: "복리후생비", items: "식사" } });
   const r = await handleExpenseEvent(ENV, msg({ type: "image", fileId: "F1" }), "B", f);
   assertEquals(r, "receipt:정보부족");
   const c = db.expense_claim[0];
@@ -195,16 +196,13 @@ Deno.test("사진 한 장에 영수증 두 장 → 2건, 같은 사진을 증빙
     { date: "2026-12-01", amount: 15200, merchant: "한국철도공사", biz_no: "314-82-10024", evidence_type: "카드전표", paid_with: "카드", account: "여비교통비", items: "ITX 청주→광명" },
     { date: "2026-11-18", amount: 15000, merchant: "한국철도공사", biz_no: "314-82-10024", evidence_type: "카드전표", paid_with: "카드", account: "여비교통비", items: "KTX 광명→청주" },
   ] });
-  assertEquals(await handleExpenseEvent(ENV, msg({ type: "image", fileId: "F7" }), "B", f), "receipt:정보부족,정보부족");
+  assertEquals(await handleExpenseEvent(ENV, msg({ type: "image", fileId: "F7" }), "B", f), "receipt:제출,제출");
   assertEquals(db.expense_claim.map((c) => [c.amount, c.spent_on, c.period]), [[15200, "2026-12-01", "2026-12"], [15000, "2026-11-18", "2026-11"]]);
   assertEquals(db.expense_file.map((x) => x.claim_id), db.expense_claim.map((c) => c.id));
-  // 도우미 말은 한 번만, 버튼 하나로 두 장 모두
+  // 카드결제라고 찍혀 있으면 묻지 않고 개인카드, 도우미 말은 한 번
+  assertEquals(db.expense_claim.map((c) => [c.pay_method, c.status]), [["개인카드", "제출"], ["개인카드", "제출"]]);
   assertEquals(sent.length, 1);
-  assertEquals(sent[0].type, "button_template");
-  assert(String(sent[0].contentText).includes("영수증 2장 합계 30,200원"));
-  assertEquals(await handleExpenseEvent(ENV, msg({ type: "text", text: "개인카드", postback: sent[0].actions[0].postback }), "B", f), "pay:제출,제출");
-  assertEquals(db.expense_claim.map((c) => c.pay_method), ["개인카드", "개인카드"]);
-  assertEquals(sent.length, 2);
+  assert(String(sent[0].text).includes("영수증 2장 합계 30,200원"));
 });
 
 Deno.test("여러 장 사진 뒤 메모로 결제수단 → 모두에 적용, 답은 한 번", async () => {
@@ -258,4 +256,26 @@ Deno.test("AI 대화: 애매한 취소는 AI가 고른 번호만, 질문엔 대�
   assertEquals(db.expense_claim[0].status, "취소");
   answer = { reply: "법인카드면 환급 없이 바로 제출돼요.", cancel_ids: [] };
   assertEquals(await handleExpenseEvent(ENV, msg({ type: "text", text: "법인카드로 낸 건 어떻게 돼?" }), "B", f2), "talk");
+});
+
+Deno.test("같은 사진: 취소 뒤 다시 올리면 정상, 그냥 또 올리면 중복 의심", async () => {
+  const db: Db = { expense_people: [{ works_user_id: "u1", name: "석원" }] };
+  const { f } = fake(db, { ocr: { date: "2026-12-01", amount: 15200, merchant: "한국철도공사", evidence_type: "카드전표", account: "여비교통비" } });
+  await handleExpenseEvent(ENV, msg({ type: "image", fileId: "F12" }), "B", f);
+  await handleExpenseEvent(ENV, msg({ type: "text", text: "취소" }), "B", f);
+  await handleExpenseEvent(ENV, msg({ type: "image", fileId: "F13" }), "B", f);
+  assertEquals(db.expense_claim[1].warnings.includes("중복 의심"), false);
+  await handleExpenseEvent(ENV, msg({ type: "image", fileId: "F14" }), "B", f);
+  assertEquals(db.expense_claim[2].warnings.includes("중복 의심"), true);
+});
+
+Deno.test("결제수단 자동: 새마을금고 카드만 법인카드, 다른 카드는 개인카드, 현금영수증은 개인현금", async () => {
+  const db: Db = { expense_people: [{ works_user_id: "u1", name: "석원" }] };
+  const { f } = fake(db, { ocrs: [
+    { date: "2026-12-01", amount: 8000, merchant: "A", evidence_type: "카드전표", paid_with: "카드", card_issuer: "MG새마을금고체크", account: "복리후생비" },
+    { date: "2026-12-01", amount: 9000, merchant: "B", evidence_type: "카드전표", paid_with: "카드", card_issuer: "신한", account: "복리후생비" },
+    { date: "2026-12-01", amount: 7000, merchant: "C", evidence_type: "현금영수증", paid_with: "현금", account: "복리후생비" },
+  ] });
+  await handleExpenseEvent(ENV, msg({ type: "image", fileId: "F15" }), "B", f);
+  assertEquals(db.expense_claim.map((c) => [c.pay_method, c.reimburse]), [["법인카드", false], ["개인카드", true], ["개인현금", true]]);
 });
