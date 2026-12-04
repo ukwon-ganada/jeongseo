@@ -34,8 +34,11 @@
   function ym(d) { return (d || kstToday()).slice(0, 7); }
   function prevYm(p, k) { var y = +p.slice(0, 4), m = +p.slice(5, 7) - k; while (m < 1) { m += 12; y--; } return y + '-' + String(m).padStart(2, '0'); }
   function md(d) { return d ? (+d.slice(5, 7)) + '/' + (+d.slice(8, 10)) : '-'; }
-  function nameOf(uid) { var p = S.people[uid]; return p ? p.name : '이름 미등록'; }
-  function kindOf(uid) { var p = S.people[uid]; return p ? p.kind : ''; }
+  // 실제 쓴 사람(spender)이 따로 적혀 있으면 그 사람 기준 ('n:이름' 키)
+  function cKey(c) { return c.spender ? 'n:' + c.spender : c.works_user_id; }
+  function byName(n) { for (var k in S.people) if (S.people[k].name === n) return S.people[k]; return null; }
+  function nameOf(uid) { uid = String(uid || ''); if (uid.indexOf('n:') === 0) return uid.slice(2); var p = S.people[uid]; return p ? p.name : '이름 미등록'; }
+  function kindOf(uid) { uid = String(uid || ''); var p = uid.indexOf('n:') === 0 ? byName(uid.slice(2)) : S.people[uid]; return p ? p.kind : ''; }
   function toast(msg) { if (typeof window.fsToast === 'function') window.fsToast(msg); else { var t = document.getElementById('gb-toast'); if (!t) return; t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(function () { t.classList.remove('show'); }, 2200); } }
   function closed(p) { return !!(S.months[p] && S.months[p].closed_at); }
 
@@ -237,7 +240,7 @@
     var rows = list.map(function (c) {
       var chips = statusChip(c) + (c.warnings || []).map(function (w) { return '<span class="gb-chip ' + chipClass(w) + '">' + esc(w) + '</span>'; }).join('');
       return '<div class="gb-row' + (c.id === S.sel ? ' sel' : '') + '" data-act="pick" data-id="' + c.id + '">' +
-        '<div><b>' + esc(nameOf(c.works_user_id)) + '</b><small>' + esc(kindOf(c.works_user_id) || '') + ' · ' + md(c.spent_on) + '</small></div>' +
+        '<div><b>' + esc(nameOf(cKey(c))) + '</b><small>' + esc(kindOf(cKey(c)) || '') + ' · ' + md(c.spent_on) + '</small></div>' +
         '<div>' + esc(c.memo || c.merchant || '-') + '<small>' + esc((c.merchant || '상호 모름') + ' · ' + (c.account || '계정 미정')) + '</small></div>' +
         '<div>' + esc(c.pay_method || '결제 미정') + (c.pay_method ? (c.reimburse ? ' · 환급' : '') : '') + '</div>' +
         '<div class="gb-num">' + won(c.amount) + '</div><div>' + (chips || '<span class="gb-chip ok">문제 없음</span>') + '</div></div>';
@@ -261,7 +264,7 @@
     if (!c) return '<div class="gb-empty">왼쪽에서 영수증을 고르세요.</div>';
     var lock = closed(c.period), done = ['승인', '이체완료'].indexOf(c.status) >= 0;
     var ocr = c.ocr || {};
-    return '<div class="gb-ttl" style="padding:0"><span>' + esc(nameOf(c.works_user_id)) + ' · ' + esc(c.memo || c.merchant || '영수증') + '</span>' +
+    return '<div class="gb-ttl" style="padding:0"><span>' + esc(nameOf(cKey(c))) + (c.spender ? ' (올린 사람 ' + esc(nameOf(c.works_user_id)) + ')' : '') + ' · ' + esc(c.memo || c.merchant || '영수증') + '</span>' +
       '<span class="gb-sub">' + esc(new Date(c.created_at).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })) + ' 접수</span></div>' +
       '<div class="gb-prev" id="gb-prev"><span class="gb-sub">' + ((c.expense_file || []).length ? '불러오는 중…' : '증빙 파일 없음') + '</span></div>' +
       ((c.expense_file || []).length > 1 ? '<div class="gb-sub" id="gb-files"></div>' : '') +
@@ -371,7 +374,7 @@
     var g = {};
     S.claims.forEach(function (c) {
       if (c.status !== '승인' || !c.reimburse) return;
-      (g[c.works_user_id] = g[c.works_user_id] || []).push(c);
+      (g[cKey(c)] = g[cKey(c)] || []).push(c);
     });
     return g;
   }
@@ -460,9 +463,9 @@
       var no = period + '_' + String(i + 1).padStart(3, '0');
       var files = (c.expense_file || []).slice().sort(function (a, b) { return a.id - b.id; });
       c._no = no;
-      c._names = files.map(function (f, k) { return no + '_' + safe(nameOf(c.works_user_id)) + '_' + safe(c.account) + '_' + (c.amount || 0) + (k ? '_' + (k + 1) : '') + '.' + extOf(f); });
+      c._names = files.map(function (f, k) { return no + '_' + safe(nameOf(cKey(c))) + '_' + safe(c.account) + '_' + (c.amount || 0) + (k ? '_' + (k + 1) : '') + '.' + extOf(f); });
       return {
-        '번호': no, '결제일': c.spent_on, '이름': nameOf(c.works_user_id), '구분': kindOf(c.works_user_id), '계정과목': c.account, '상호': c.merchant || '',
+        '번호': no, '결제일': c.spent_on, '이름': nameOf(cKey(c)), '구분': kindOf(cKey(c)), '계정과목': c.account, '상호': c.merchant || '',
         '사업자번호': c.biz_no || '', '증빙': c.evidence_type || '', '결제수단': c.pay_method || '', '금액': Number(c.amount || 0), '부가세': c.vat ? Number(c.vat) : '',
         '환급': c.reimburse ? '환급' : '', '상태': c.status, '이체일': c.paid_at ? c.paid_at.slice(0, 10) : '', '사건번호': c.case_no || '', '메모': c.memo || '',
         '확인 필요': (c.warnings || []).join(', '), '증빙 파일': c._names.join(', ')
@@ -484,7 +487,7 @@
   function personRows(list) {
     var by = {};
     list.forEach(function (c) {
-      var o = by[c.works_user_id] = by[c.works_user_id] || { '이름': nameOf(c.works_user_id), '구분': kindOf(c.works_user_id), '건수': 0, '합계': 0, '환급액': 0, '이체완료액': 0, '법인카드': 0 };
+      var o = by[cKey(c)] = by[cKey(c)] || { '이름': nameOf(cKey(c)), '구분': kindOf(cKey(c)), '건수': 0, '합계': 0, '환급액': 0, '이체완료액': 0, '법인카드': 0 };
       var a = Number(c.amount || 0); o['건수']++; o['합계'] += a;
       if (c.reimburse) { o['환급액'] += a; if (c.status === '이체완료') o['이체완료액'] += a; } else o['법인카드'] += a;
     });
