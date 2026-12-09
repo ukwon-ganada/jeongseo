@@ -9,14 +9,14 @@ Deno.test("서고은 팀만: 정필성 사건 빼고, 팀 이름 하나라도 �
   assertEquals(lawyersLine("서고은,우숭민,양선화"), "서고은변호사, 양선화변호사");
 });
 
-Deno.test("주기: 처음 계산된 날 → 보냄, 그다음 날 → 쉼, D-7 → 보냄, D-3부터 매일, 경과도 매일(50일까지)", () => {
+Deno.test("주기: 처음 계산된 날 → 보냄, 그다음 날 → 쉼, D-7 → 보냄, D-3부터 매일, 마감 지나면 안 보냄", () => {
   const sent = [S("📋 2026노9001 · 홍길동\n🔴 항소이유서 제출기한  2026-12-08(Tue)  · D-18", "2026-11-20")];
   assertEquals(pick(dl("2026-12-08"), "2026노9001", "2026-11-20", []).why, "처음 계산됨");
   assertEquals(pick(dl("2026-12-08"), "2026노9001", "2026-11-23", sent).send, false);
   assertEquals(pick(dl("2026-12-08"), "2026노9001", "2026-12-01", sent).why, "7일 전");
   assertEquals(pick(dl("2026-12-08"), "2026노9001", "2026-12-02", [...sent, S("2026노9001 항소이유서 제출기한  2026-12-08", "2026-12-01")]).send, false);
   assertEquals(pick(dl("2026-12-08"), "2026노9001", "2026-12-05", sent).send, true);
-  assertEquals(pick(dl("2026-12-08"), "2026노9001", "2026-12-20", sent).why, "경과");
+  assertEquals(pick(dl("2026-12-08"), "2026노9001", "2026-12-20", sent).why, "마감 지남");
   assertEquals(pick(dl("2026-09-01"), "2026노1", "2026-11-20", sent).send, false);
 });
 
@@ -30,11 +30,11 @@ Deno.test("사람 확정: 제출함 → 안 보냄, 상소 안 함 → 마감 �
   assertEquals(pick(dl("2026-11-25"), "x", "2026-11-24", [], { action: "상소 안 함" }).send, true);
 });
 
-Deno.test("상소장·수사 서류는 마감 지나면 안 보냄, 이유서만 경과 알림", () => {
+Deno.test("마감 지나면 종류 상관없이 안 보냄 (2026-12-09)", () => {
   assertEquals(pick(dl("2026-11-18", { kind: "항소" }), "x", "2026-11-20", []).why, "마감 지남");
   assertEquals(pick(dl("2026-11-18", { kind: "항고" }), "x", "2026-11-20", []).send, false);
   assertEquals(pick(dl("2026-11-20", { kind: "항소" }), "x", "2026-11-20", []).send, true);
-  assertEquals(pick(dl("2026-11-18"), "x", "2026-11-20", []).send, true);
+  assertEquals(pick(dl("2026-11-18"), "x", "2026-11-20", []).send, false);
 });
 
 Deno.test("제출·보류·선고 전·도달 전은 안 보냄", () => {
@@ -56,5 +56,5 @@ Deno.test("우리 법인 수신 기록 없는 이유서 기한은 마감 지나�
   const w = { warn: "우리 법인 수신 기록이 없어 의뢰인 수신일로 계산했습니다. 기간이 이미 진행 중일 수 있습니다" };
   assertEquals(pick(dl("2026-12-08", w), "x", "2026-12-08", []).send, true);
   assertEquals(pick(dl("2026-12-08", w), "x", "2026-12-09", []).send, false);
-  assertEquals(pick(dl("2026-12-08"), "x", "2026-12-09", []).send, true);
+  assertEquals(pick(dl("2026-12-08"), "x", "2026-12-09", []).send, false);
 });
