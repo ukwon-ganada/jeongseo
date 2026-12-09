@@ -9,13 +9,13 @@
 //    5) 세무 기준에 걸리는 건(3만원 초과 간이영수증, 개인 결제 접대비 등)은 표시
 //  → 사이트 '경비정산'(gyeongbi.js)에서 회계 계정이 확인·승인·이체·세무사 자료
 //
-//  방에서 쓰는 말:  "이름 홍길동" · "내 내역" · "취소"(방금 올린 건) · "앞 건에 추가"(방금 사진을 앞 건 증빙으로)
+//  방에서 쓰는 말:  "이름 홍길동"(이름은 웍스에서 자동, 바꿀 때만) · "내 내역" · "취소"(방금 올린 건) · "앞 건에 추가"(방금 사진을 앞 건 증빙으로)
 //  직원 방(법인현금): lw_settings.expense_cash_channel_id. 방에서 '직원 경비방 지정'. 이 방 영수증은 모두 법인현금(이체 없음, 세무 증빙만) (12/4 석원)
 //  경비 방 찾기: lw_settings.expense_channel_id. 비어 있으면 봇이 제목이 '경비'로 시작하는 방에
 //               초대될 때 자동으로 채움. (또는 그 방에서 "경비방 지정")
 //  영수증 내용·이름은 로그에 남기지 않는다.
 // ============================================================================
-import { botToken, downloadAttachment, type FileEnv } from "./room_file.ts";
+import { botToken, downloadAttachment, type FileEnv, worksToken } from "./room_file.ts";
 import { caseNosInTitle, roomTitle } from "./room_link.ts";
 
 export type ExpEnv = FileEnv & { anthropicKey?: string; ocrModel?: string };
@@ -304,8 +304,9 @@ export async function sendWorks(env: FileEnv, botId: string, to: { channelId?: s
     method: "POST", headers: { Authorization: "Bearer " + tok, "Content-Type": "application/json" },
     body: JSON.stringify({ content }),
   });
-  if (!r.ok) console.error("works send", r.status, (await r.text()).slice(0, 160));
-  else await r.body?.cancel();
+  if (!r.ok) { const why = (await r.text()).slice(0, 160); console.error("works send", r.status, why); return { ok: false, status: r.status, why }; }
+  await r.body?.cancel();
+  return { ok: true, status: r.status, why: "" };
 }
 const text = (t: string) => ({ type: "text", text: t });
 
@@ -372,7 +373,25 @@ async function personName(env: FileEnv, userId: string, fetcher: typeof fetch): 
     }, fetcher).then((r) => r.body?.cancel());
     return w[0].name;
   }
-  return "";
+  // 웍스 구성원 정보에서 바로 (2026-12-09 석원: 본인이 쓴 걸 본인이 올리니 이름을 묻지 말고 올린 사람으로)
+  const n = await worksUserName(env, userId, fetcher);
+  if (n) {
+    await rest(env, "expense_people?on_conflict=works_user_id", {
+      method: "POST", headers: { Prefer: "resolution=ignore-duplicates,return=minimal" },
+      body: JSON.stringify({ works_user_id: userId, name: n }),
+    }, fetcher).then((r) => r.body?.cancel());
+  }
+  return n;
+}
+export async function worksUserName(env: FileEnv, userId: string, fetcher: typeof fetch = fetch): Promise<string> {
+  if (!userId) return "";
+  try {
+    const tok = await worksToken(env, "user.read", fetcher);
+    const r = await fetcher(`https://www.worksapis.com/v1.0/users/${enc(userId)}`, { headers: { Authorization: "Bearer " + tok } });
+    if (!r.ok) { console.error("works user", r.status, (await r.text()).slice(0, 160)); return ""; }
+    const u = await r.json();
+    return [u?.userName?.lastName, u?.userName?.firstName].filter(Boolean).join("").trim().slice(0, 20);
+  } catch (err) { console.error("works user", String(err).slice(0, 160)); return ""; }
 }
 
 // ── 공통: 건 고치기 ─────────────────────────────────────────────────────────
@@ -507,7 +526,6 @@ export async function onReceipt(env: ExpEnv, e: Ev, fetcher: typeof fetch = fetc
     const content = c.pay_method ? text(summaryText(c, who || "이름 미등록")) : payButtons(c, who || "이름 미등록");
     await sendWorks(env, e.botId, { channelId: e.channelId }, content, fetcher);
   }
-  if (!who) await sendWorks(env, e.botId, { channelId: e.channelId }, text("처음 올리셨네요. 이 방에 '이름 홍길동'처럼 이름을 한 번만 보내 주세요."), fetcher);
   return "receipt:" + made.map((m) => m.status).join(",");
 }
 
@@ -670,7 +688,7 @@ const TALK_SCHEMA = {
   },
 };
 const HELP = "영수증 사진이나 PDF를 올리고 한 줄 메모(예: 야근 식대 12000 개인카드)를 보내 주세요.\n" +
-  "· 지우기: '취소'(방금 건) · '15200 취소' · '12월 1일 건 취소' · '방금 거 전부 취소'\n· 이번 달 내역: '내 내역'\n· 이름 등록: '이름 홍길동'";
+  "· 지우기: '취소'(방금 건) · '15200 취소' · '12월 1일 건 취소' · '방금 거 전부 취소'\n· 이번 달 내역: '내 내역'";
 
 export async function talk(env: ExpEnv, userId: string, t: string, fetcher: typeof fetch = fetch): Promise<{ reply: string; tag: string }> {
   const open = (await latestClaims(env, userId, 30, fetcher)).filter((c) => OPEN_STATUS.includes(String(c.status)));
@@ -754,7 +772,7 @@ export async function handleExpenseEvent(env: ExpEnv, ev: any, botId: string, fe
     if (channelId && channelId === await cashChannel(env, fetcher)) return "join:quiet";   // 직원 경비 방은 안내 없이 (12/4 석원)
     await sendWorks(env, botId, { channelId }, text(
       "경비 도우미예요. 영수증 사진이나 PDF를 올리고 한 줄 메모를 보내 주세요.\n예) 야근 식대 12000 개인카드 · 택시 15000 개인카드\n" +
-      "· 처음이면 '이름 홍길동'\n· 이번 달 내 내역은 '내 내역'\n· 잘못 올렸으면 '취소' 또는 '15200 취소'\n· 궁금한 건 그냥 물어보세요"), fetcher);
+      "· 이번 달 내 내역은 '내 내역'\n· 잘못 올렸으면 '취소' 또는 '15200 취소'\n· 궁금한 건 그냥 물어보세요"), fetcher);
     return "join";
   }
   if (ev?.type !== "message" || !userId) return "skip";

@@ -36,7 +36,7 @@ Deno.test("경비 방 제목·버튼 값", () => {
 
 // ── 아주 작은 가짜 서버: PostgREST·저장소·웍스·Claude ──
 type Db = Record<string, any[]>;
-function fake(db: Db, opt: { title?: string; ocr?: any; ocrs?: any[] } = {}) {
+function fake(db: Db, opt: { title?: string; ocr?: any; ocrs?: any[]; worksNames?: Record<string, string[]> } = {}) {
   const sent: any[] = [];
   const calls: string[] = [];
   let seq = 100;
@@ -63,6 +63,11 @@ function fake(db: Db, opt: { title?: string; ocr?: any; ocrs?: any[] } = {}) {
       if (u.pathname.includes("/attachments/")) return new Response(new Uint8Array([1, 2, 3, 4]), { headers: { "content-type": "image/jpeg" } });
       if (u.pathname.endsWith("/messages")) { sent.push({ to: u.pathname.split("/").slice(-3, -1).join("/"), ...JSON.parse(String(init!.body)).content }); return new Response(null, { status: 201 }); }
       if (u.pathname.includes("/channels/")) return Response.json({ title: opt.title ?? "" });
+      if (u.pathname.startsWith("/v1.0/users/") && method === "GET") {
+        const id = decodeURIComponent(u.pathname.split("/")[3]);
+        const nm = (opt.worksNames ?? { u1: ["박", "종덕"] })[id];
+        return nm ? Response.json({ userId: id, userName: { lastName: nm[0], firstName: nm[1] } }) : Response.json({ code: "NOT_FOUND" }, { status: 404 });
+      }
     }
     if (u.host === "api.anthropic.com") {
       const body = JSON.parse(String(init!.body));
@@ -148,11 +153,15 @@ Deno.test("3만원 초과 간이영수증 → 표시, 사진 뒤 메모로 결�
   assert(String(sent.at(-1).text).includes("간이영수증"));
 });
 
-Deno.test("이름 등록·취소·처음 올린 사람에게 이름 묻기", async () => {
+Deno.test("처음 올린 사람: 이름을 묻지 않고 웍스 구성원 이름으로 접수, '이름'으로 바꾸기·취소", async () => {
   const db: Db = {};
   const { f, sent } = fake(db, { ocr: { date: "2026-12-01", amount: 9000, evidence_type: "카드전표", account: "복리후생비" } });
   await handleExpenseEvent(ENV, msg({ type: "image", fileId: "F4" }), "B", f);
-  assert(sent.some((s) => String(s.text || "").includes("이름 홍길동")));
+  assert(!sent.some((s) => String(s.text || "").includes("이름 홍길동")));
+  assert(!sent.some((s) => String(s.text || "").includes("미등록")));
+  assert(sent.some((s) => JSON.stringify(s).includes("접수했어요 · 박종덕") || JSON.stringify(s).includes("박종덕")));
+  assertEquals(db.expense_people[0].name, "박종덕");
+  db.expense_people = [];
   assertEquals(await handleExpenseEvent(ENV, msg({ type: "text", text: "이름 박OO 변호사" }), "B", f), "name");
   assertEquals([db.expense_people[0].name, db.expense_people[0].kind], ["박OO", "변호사"]);
   assertEquals(await handleExpenseEvent(ENV, msg({ type: "text", text: "취소" }), "B", f), "cancel");
@@ -334,4 +343,12 @@ Deno.test("직원 경비 방: '직원 경비방 지정' → 이 방 영수증은
   assertEquals(parseMemo("열람복사 시재 10000").pay, "법인현금");
   void body;
   _resetExpenseCache();
+});
+
+Deno.test("웍스에서 이름을 못 찾으면 '이름 미등록'으로 접수하되 이름을 묻는 글은 보내지 않음", async () => {
+  const db: Db = {};
+  const { f, sent } = fake(db, { ocr: { date: "2026-12-01", amount: 9000, evidence_type: "카드전표", account: "복리후생비" }, worksNames: {} });
+  await handleExpenseEvent(ENV, msg({ type: "image", fileId: "F40" }), "B", f);
+  assert(!sent.some((s) => String(s.text || "").includes("이름 홍길동")));
+  assertEquals(db.expense_claim.length, 1);
 });

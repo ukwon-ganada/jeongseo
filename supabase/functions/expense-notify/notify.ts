@@ -33,13 +33,14 @@ export async function notify(req: Request, env: FileEnv, fetcher: typeof fetch =
   const r = await rest(env, `expense_claim?select=id,works_user_id,bot_id,spent_on,amount,merchant,status,reject_reason,period&id=in.(${ids.join(",")})`, fetcher);
   const claims: any[] = r.ok ? await r.json() : [];
   let sent = 0;
+  const failed: { user: string; status: number; why: string }[] = [];
+  const note = (user: string, r: { ok: boolean; status: number; why: string }) => { if (r.ok) sent++; else failed.push({ user, status: r.status, why: r.why }); };
   if (kind === "reject") {
     for (const c of claims.filter((x) => x.status === "반려" && x.bot_id)) {
-      await sendWorks(env, c.bot_id, { userId: c.works_user_id }, {
+      note(c.works_user_id, await sendWorks(env, c.bot_id, { userId: c.works_user_id }, {
         type: "text",
         text: `경비 반려 안내 · ${md(c.spent_on)} ${c.merchant || ""} ${won(c.amount)}\n사유: ${c.reject_reason || "회계 담당께 문의해 주세요"}\n고칠 수 있으면 경비 방에 다시 올려 주세요.`,
-      }, fetcher);
-      sent++;
+      }, fetcher));
     }
   } else {
     const byUser = new Map<string, any[]>();
@@ -47,11 +48,13 @@ export async function notify(req: Request, env: FileEnv, fetcher: typeof fetch =
     for (const [user, list] of byUser) {
       const sum = list.reduce((a, c) => a + Number(c.amount || 0), 0);
       const months = [...new Set(list.map((c) => Number(String(c.period).slice(5)) + "월"))].join("·");
-      await sendWorks(env, list[0].bot_id, { userId: user }, {
+      note(user, await sendWorks(env, list[0].bot_id, { userId: user }, {
         type: "text", text: `${months} 경비 ${list.length}건 ${won(sum)}을 급여계좌로 보냈어요.`,
-      }, fetcher);
-      sent++;
+      }, fetcher));
     }
   }
-  return Response.json({ sent });
+  // 한 명이라도 못 보냈으면 화면에 '웍스 알림 실패'가 뜨도록 502 (처리 자체는 이미 저장됨)
+  if (failed.length) console.error("expense-notify failed", kind, JSON.stringify(failed).slice(0, 400));
+  console.log("expense-notify", kind, "ids", ids.length, "claims", claims.length, "sent", sent, "failed", failed.length);
+  return Response.json({ sent, failed }, { status: failed.length ? 502 : 200 });
 }

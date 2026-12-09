@@ -7,7 +7,7 @@ const pk = "-----BEGIN PRIVATE KEY-----\n" + btoa(String.fromCharCode(...new Uin
 const ENV = { sbUrl: "http://db", sbKey: "k", clientId: "a", clientSecret: "b", serviceAccount: "s", privateKey: pk };
 const ADMIN = "11111111-2222-3333-4444-555555555555";
 
-function fake(admin: boolean) {
+function fake(admin: boolean, failUser = "") {
   const sent: any[] = [];
   const f: typeof fetch = async (input, init) => {
     const u = new URL(String(input));
@@ -19,6 +19,7 @@ function fake(admin: boolean) {
       { id: 3, works_user_id: "u2", bot_id: "B", amount: 5000, status: "이체완료", period: "2026-11" },
     ]);
     if (u.host === "auth.worksmobile.com") return Response.json({ access_token: "t", expires_in: 3600 });
+    if (failUser && u.pathname.includes(`/users/${failUser}/`)) return Response.json({ code: "FORBIDDEN" }, { status: 403 });
     if (u.pathname.endsWith("/messages")) { sent.push({ to: u.pathname, ...JSON.parse(String(init!.body)).content }); return new Response(null, { status: 201 }); }
     return new Response("?", { status: 404 });
   };
@@ -35,7 +36,16 @@ Deno.test("회계 계정이 아니면 거절", async () => {
 Deno.test("이체완료: 사람별로 묶어 1:1 알림", async () => {
   const { f, sent } = fake(true);
   const r = await notify(req({ kind: "paid", ids: [1, 2, 3] }), ENV, f);
-  assertEquals(await r.json(), { sent: 2 });
+  assertEquals(await r.json(), { sent: 2, failed: [] });
   assertEquals(sent[0].to, "/v1.0/bots/B/users/u1/messages");
   assertEquals(sent[0].text, "11월 경비 2건 15,000원을 급여계좌로 보냈어요.");
+});
+
+Deno.test("웍스가 거절하면 502와 실패 목록 (화면에 '웍스 알림 실패')", async () => {
+  const { f, sent } = fake(true, "u2");
+  const r = await notify(req({ kind: "paid", ids: [1, 2, 3] }), ENV, f);
+  assertEquals(r.status, 502);
+  const j = await r.json();
+  assertEquals([j.sent, j.failed.length, j.failed[0].user, j.failed[0].status], [1, 1, "u2", 403]);
+  assertEquals(sent.length, 1);
 });
