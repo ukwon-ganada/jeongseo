@@ -30,7 +30,7 @@ export async function notify(req: Request, env: FileEnv, fetcher: typeof fetch =
   const ids = (Array.isArray(b?.ids) ? b.ids : []).map(Number).filter((n: number) => Number.isInteger(n) && n > 0).slice(0, 300);
   if (!["reject", "paid"].includes(kind) || !ids.length) return Response.json({ error: "kind·ids" }, { status: 400 });
 
-  const r = await rest(env, `expense_claim?select=id,works_user_id,bot_id,spent_on,amount,merchant,status,reject_reason,period&id=in.(${ids.join(",")})`, fetcher);
+  const r = await rest(env, `expense_claim?select=id,works_user_id,bot_id,channel_id,spent_on,amount,merchant,status,reject_reason,period&id=in.(${ids.join(",")})`, fetcher);
   const claims: any[] = r.ok ? await r.json() : [];
   let sent = 0;
   const failed: { user: string; status: number; why: string }[] = [];
@@ -43,14 +43,25 @@ export async function notify(req: Request, env: FileEnv, fetcher: typeof fetch =
       }, fetcher));
     }
   } else {
-    const byUser = new Map<string, any[]>();
-    for (const c of claims.filter((x) => x.status === "이체완료" && x.bot_id)) byUser.set(c.works_user_id, [...(byUser.get(c.works_user_id) || []), c]);
-    for (const [user, list] of byUser) {
+    // 2026-12-09 석원: 이체완료는 영수증을 올린 그 방(비용처리 방)에 올린다. 방을 모르는 옛 건만 1:1
+    const names = new Map<string, string>();
+    const users = [...new Set(claims.map((c) => String(c.works_user_id || "")).filter(Boolean))];
+    if (users.length) {
+      const p = await rest(env, `expense_people?select=works_user_id,name&works_user_id=in.(${users.map(encodeURIComponent).join(",")})`, fetcher);
+      for (const x of (p.ok ? await p.json() : []) as any[]) if (x?.name) names.set(String(x.works_user_id), String(x.name));
+    }
+    const groups = new Map<string, any[]>();
+    for (const c of claims.filter((x) => x.status === "이체완료" && x.bot_id)) {
+      const k = c.works_user_id + "|" + (c.channel_id || "");
+      groups.set(k, [...(groups.get(k) || []), c]);
+    }
+    for (const list of groups.values()) {
+      const user = String(list[0].works_user_id), ch = String(list[0].channel_id || "");
       const sum = list.reduce((a, c) => a + Number(c.amount || 0), 0);
       const months = [...new Set(list.map((c) => Number(String(c.period).slice(5)) + "월"))].join("·");
-      note(user, await sendWorks(env, list[0].bot_id, { userId: user }, {
-        type: "text", text: `${months} 경비 ${list.length}건 ${won(sum)}을 급여계좌로 보냈어요.`,
-      }, fetcher));
+      const who = names.get(user);
+      const body = `${who ? who + "님 " : ""}${months} 경비 ${list.length}건 ${won(sum)}을 급여계좌로 보냈어요.`;
+      note(user, await sendWorks(env, list[0].bot_id, ch ? { channelId: ch } : { userId: user }, { type: "text", text: body }, fetcher));
     }
   }
   // 한 명이라도 못 보냈으면 화면에 '웍스 알림 실패'가 뜨도록 502 (처리 자체는 이미 저장됨)
