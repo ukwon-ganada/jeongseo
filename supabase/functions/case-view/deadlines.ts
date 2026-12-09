@@ -149,8 +149,11 @@ export function shortNos(code: string): string[] {
 }
 export function mergedReason(code: string, from: string, others: OtherCase[]): { done?: string; into?: string } {
   const mine = shortNos(code);
+  const stage = courtStage(code);
   let best: string | undefined, into: string | undefined;
   for (const o of others || []) {
+    // 다른 심급 사건의 병합은 이 사건 병합이 아니다(박큰별 2026노101087: 1심 2025고단1888의 병합심리결정을 항소심 병합으로 봄, 2026-12-09)
+    if (stage && courtStage(o.code) && courtStage(o.code) !== stage) continue;
     const list = (o.evs || []).filter((e) => isDate(e.lp_appoint_date)).map((e) => ({ d: nz(e.lp_appoint_date).slice(0, 10), c: nz(e.lp_contents), set: e.lp_set }));
     for (const e of list) {
       if (e.d < from || !/이유서/.test(e.c) || /연장|기간/.test(e.c)) continue;
@@ -178,6 +181,19 @@ export function mergedAppeal(what: string, from: string, to: string, others: Oth
     if (f) return { done: f._d, into: o.code };
   }
   return {};
+}
+
+// 같은 방 하급심 사건 기록의 상소장 줄(이 심급 통지 전 60일 안). 우리 쪽인지는 그 사건 기록 기준으로 가린다
+function lowerAppeals(stage: number, first: string, others: OtherCase[]): { e: any; ours: boolean }[] {
+  const out: { e: any; ours: boolean }[] = [];
+  const lo = addDays(first, -60);
+  for (const o of others || []) {
+    if (courtStage(o.code) !== stage - 1) continue;
+    const list = (o.evs || []).filter((e) => isDate(e.lp_appoint_date)).map((e) => ({ ...e, _d: nz(e.lp_appoint_date).slice(0, 10) }));
+    const ours = ourDefendants(list), single = singleDefendant(list);
+    for (const e of list) if (e._d >= lo && e._d <= first && /(항소|상고)장\s*제출/.test(nz(e.lp_contents))) out.push({ e, ours: ourFiling(nz(e.lp_contents), ours, single) });
+  }
+  return out;
 }
 
 export function computeDeadlines(code: string, evs: any[], today: string, others: OtherCase[] = [], position = ""): Deadline[] {
@@ -264,8 +280,11 @@ export function computeDeadlines(code: string, evs: any[], today: string, others
       // 상소장접수통지 기록이 없어도(로웨어에 하급심 줄이 빠진 사건) 우리가 이유서 없이 '항소이유에 대한 답변서'만 냈으면
       // 검사 상소에 답한 피항소인으로 본다 → 이유서 의무 없음, 알림 끔 (2026-11-24 석원, 천준명 2026노100191)
       // 가장 정확한 기준(2026-11-25 석원): 이 심급 상소장을 검사만 내고 우리는 안 냈으면 이유서 의무 없음
-      const appeals = list.filter((e) => inRound(e) && /(항소|상고)장\s*제출/.test(nz(e.lp_contents)));
-      const ourAppeal = appeals.find((e) => ourFiling(nz(e.lp_contents), ours, single));
+      const own = list.filter((e) => inRound(e) && /(항소|상고)장\s*제출/.test(nz(e.lp_contents)));
+      // 이 사건 기록에 상소장 줄이 없으면 같은 방 하급심 사건(1심 2025고단1888 등) 기록의 상소장 줄을 본다 (박큰별 2026노101087, 2026-12-09)
+      const lower = own.length ? [] : lowerAppeals(stage, it.first, others);
+      const appeals = own.length ? own : lower.map((x) => x.e);
+      const ourAppeal = own.length ? own.find((e) => ourFiling(nz(e.lp_contents), ours, single)) : lower.find((x) => x.ours)?.e;
       const prosAppeal = appeals.find((e) => /^\s*검사/.test(nz(e.lp_contents)));
       const prosFiled = !doneOn && prosAppeal && !ourAppeal ? prosAppeal : undefined;
       const answered = !doneOn && !prosFiled && !ourAppeal ? filings.find((f) => inRound(f) && /이유에\s*대한\s*답변서/.test(nz(f.lp_contents))) : undefined;
