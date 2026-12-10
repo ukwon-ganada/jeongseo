@@ -190,6 +190,11 @@ window.homeDevToast = function () {
   _homeToastTimer = setTimeout(function () { t.classList.remove('show'); }, 1600);
 };
 
+/* ── 합의 관리 시스템으로 이동 (하단바 합의 탭) ── */
+window.goSettlement = function () {
+  window.location.href = 'https://settlement-system-ivory.vercel.app';
+};
+
 /* ── ③-C 전체 기능 화면 렌더 ── */
 function renderMoreScreen() {
   var box = document.getElementById('more-list');
