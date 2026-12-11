@@ -31,6 +31,7 @@ const BUCKET = "expense-receipts";
 const PAIR_MS = 5 * 60e3;       // 사진과 메모를 짝짓는 시간
 const OCR_IMAGE_MAX = 4_800_000; // Claude 이미지 한도(5MB) 안쪽
 const OCR_PDF_MAX = 20_000_000;
+const MAX_RECEIPTS = 40;          // 한 파일에서 나누는 최대 영수증 수 (12/4 스캔 PDF에 10장 넘게 있어 뒤쪽이 빠짐)
 
 async function rest(env: FileEnv, path: string, init: RequestInit = {}, fetcher: typeof fetch = fetch) {
   return fetcher(env.sbUrl + "/rest/v1/" + path, {
@@ -64,6 +65,12 @@ export async function cashChannel(env: FileEnv, fetcher: typeof fetch = fetch): 
   const v = String(r[0]?.value || "").trim();
   cashCache = { v, until: Date.now() + 60e3 };
   return v;
+}
+// 직원 경비 방은 올린 사람이 중요하지 않음(법인 재판비용, 12/4 석원) → 이름을 묻지도 표시하지도 않음
+export const CASH_WHO = "법인 재판비용";
+async function whoFor(env: FileEnv, userId: string, channelId: string, fetcher: typeof fetch): Promise<string> {
+  if (channelId && channelId === await cashChannel(env, fetcher)) return CASH_WHO;
+  return await personName(env, userId, fetcher);
 }
 const CASH_ROOM_CMD = /^\s*(직원|법인\s*현금|시재)\s*(경비|비용)?\s*방\s*지정\s*$/;
 
@@ -195,7 +202,7 @@ const RECEIPT_SCHEMA = {
   additionalProperties: false,
   properties: {
     is_receipt: { type: "boolean", description: "영수증·카드전표·승차권 영수증·계산서·청첩장 등 지출 증빙이면 true" },
-    date: { type: "string", description: "결제(승인)일 YYYY-MM-DD. 이용일·출발일이 아니라 돈을 낸 날. 없으면 빈 문자열" },
+    date: { type: "string", description: "결제(승인)일 YYYY-MM-DD. 이용일·출발일이 아니라 돈을 낸 날. 날짜 칸이 비어 있으면 수납 도장 날짜. 없으면 빈 문자열" },
     amount: { type: "integer", description: "실제 결제한 합계 금액(원). 부가세 포함 최종 금액" },
     vat: { type: "integer", description: "부가세 금액(적혀 있으면), 없으면 0" },
     merchant: { type: "string", description: "가게·기관 이름 (예: 한국철도공사)" },
@@ -266,11 +273,13 @@ export async function readReceipts(env: ExpEnv, bytes: Uint8Array, ctype: string
     },
     body: JSON.stringify({
       model: env.ocrModel || "claude-opus-5-5",
-      max_tokens: 8000,
+      max_tokens: 16000,   // 여러 장 스캔 PDF(영수증 수십 장)도 다 적도록
       output_config: { effort: "medium", format: { type: "json_schema", schema: OCR_SCHEMA } },
       fallbacks: "default",
       system: "당신은 한국 법무법인의 경비 영수증을 읽는 도우미입니다. 사진이 돌아가 있거나 그림자가 져도 끝까지 읽으세요. " +
-        "보이는 그대로 읽고, 추측한 값은 넣지 마세요. 연도가 두 자리면 20XX로 보세요. 사진 한 장에 영수증이 여러 장이면 모두 따로 적으세요.",
+        "보이는 그대로 읽고, 추측한 값은 넣지 마세요. 연도가 두 자리면 20XX로 보세요. 사진 한 장에 영수증이 여러 장이면 모두 따로 적으세요. " +
+        "여러 페이지 PDF는 모든 페이지의 영수증을 하나도 빠짐없이 적으세요. 손글씨 금액(예: ₩500)과 수납 도장에 찍힌 날짜도 읽으세요(인쇄된 날짜 칸이 비어 있으면 도장 날짜). " +
+        "은행·법원의 정부수입인지·송달료·수납 영수증은 공공기관 영수증이고, 인지대는 세금과공과, 송달료·열람복사는 지급수수료입니다.",
       messages: [{ role: "user", content: [media, { type: "text", text: "이 증빙에 든 영수증을 모두 읽어 주세요." }] }],
     }),
   });
@@ -281,7 +290,7 @@ export async function readReceipts(env: ExpEnv, bytes: Uint8Array, ctype: string
   let parsed: any = null;
   try { parsed = JSON.parse(txt); } catch { console.error("ocr json", txt.slice(0, 120)); return []; }
   return (Array.isArray(parsed?.receipts) ? parsed.receipts : []).map(cleanOcr)
-    .filter((o: Ocr | null): o is Ocr => !!o && o.is_receipt && (o.amount > 0 || !!o.date)).slice(0, 10);
+    .filter((o: Ocr | null): o is Ocr => !!o && o.is_receipt && (o.amount > 0 || !!o.date)).slice(0, MAX_RECEIPTS);
 }
 export async function readReceipt(env: ExpEnv, bytes: Uint8Array, ctype: string, fetcher: typeof fetch = fetch): Promise<Ocr | null> {
   return (await readReceipts(env, bytes, ctype, fetcher))[0] || null;
@@ -490,7 +499,7 @@ export async function onReceipt(env: ExpEnv, e: Ev, fetcher: typeof fetch = fetc
     made.push(await settle(env, c2, { ocr: o }, fetcher));
   }
 
-  const who = await personName(env, e.userId, fetcher);
+  const who = await whoFor(env, e.userId, e.channelId, fetcher);
   if (made.length > 1) {
     const content = made.every((m) => m.pay_method) ? text(groupText(made, who || "이름 미등록", false)) : groupButtons(made, who || "이름 미등록");
     await sendWorks(env, e.botId, { channelId: e.channelId }, content, fetcher);
@@ -510,6 +519,8 @@ async function latestClaims(env: FileEnv, userId: string, n: number, fetcher: ty
 export async function onText(env: ExpEnv, e: { botId: string; channelId: string; userId: string; text: string }, fetcher: typeof fetch = fetch): Promise<string> {
   const t = e.text.trim();
   const say = (s: string) => sendWorks(env, e.botId, { channelId: e.channelId }, text(s), fetcher);
+  // 직원 경비 방: 영수증 저장·취소 외에는 말하지 않음 (공지·대화에 답장 안 함, 12/4 석원)
+  const cashRoom = !!e.channelId && e.channelId === await cashChannel(env, fetcher);
 
   if (CASH_ROOM_CMD.test(t)) {
     await say("이 방을 직원 경비 방으로 정했어요. 법인 계좌에서 뽑은 현금으로 낸 법원 비용(열람복사·인지·송달료 등) 영수증을 올려 주세요. 이 방 영수증은 직원에게 이체하지 않고 세무 증빙으로만 써요.");
@@ -555,7 +566,9 @@ export async function onText(env: ExpEnv, e: { botId: string; channelId: string;
   }
   // 질문·인사 등 메모가 아닌 말 → 짧게 대답 (취소 요청도 여기서 알아들으면 처리)
   if (looksLikeTalk(t)) {
+    if (cashRoom && !CANCEL_WORD.test(t)) return "talk:quiet";
     const r = await talk(env, e.userId, t, fetcher);
+    if (cashRoom && !r.tag.startsWith("cancel")) return "talk:quiet";
     await say(r.reply);
     return r.tag;
   }
@@ -573,6 +586,7 @@ export async function onText(env: ExpEnv, e: { botId: string; channelId: string;
 
   // 그 밖의 글 = 메모. 방금(5분 안) 올린 사진에 붙이거나, 금액을 못 읽은 건에 금액으로 쓰거나, 다음 사진을 기다림
   const m = parseMemo(t);
+  if (cashRoom && !(m.amount || m.caseNo || m.account)) return "talk:quiet";   // 직원 방의 그냥 대화는 메모로도 안 붙임
   const recent = (await latestClaims(env, e.userId, 3, fetcher)).filter((c) => Date.now() - Date.parse(String(c.created_at)) < PAIR_MS * 6);
   const noMemo = recent.find((c) => !c.memo && Date.now() - Date.parse(String(c.created_at)) < PAIR_MS && ["접수", "정보부족", "제출"].includes(String(c.status)));
   const noAmt = recent.find((c) => !c.amount && c.status === "정보부족");
@@ -587,13 +601,13 @@ export async function onText(env: ExpEnv, e: { botId: string; channelId: string;
       const p0 = await patchClaim(env, Number(g.id), { memo: g.memo || m.text, ...(m.pay ? { pay_method: m.pay, reimburse: !isCorp(m.pay) } : c.pay_method && !g.pay_method ? { pay_method: c.pay_method, reimburse: !isCorp(c.pay_method) } : {}) }, fetcher);
       all.push(await settle(env, p0, {}, fetcher));
     }
-    const who = (await personName(env, e.userId, fetcher)) || "이름 미등록";
-    if ((!before && c.pay_method) || (m.pay && m.pay !== before)) await say(all.length > 1 ? groupText(all.sort((a, b) => Number(a.id) - Number(b.id)), who, false) : summaryText(c, who));
+    const who = (await whoFor(env, e.userId, e.channelId, fetcher)) || "이름 미등록";
+    if (!cashRoom && ((!before && c.pay_method) || (m.pay && m.pay !== before))) await say(all.length > 1 ? groupText(all.sort((a, b) => Number(a.id) - Number(b.id)), who, false) : summaryText(c, who));
     return "memo:attached";
   }
   if (noAmt && m.amount && /^[\d,\s원만천]+$/.test(t)) {
     const c = await settle(env, await patchClaim(env, Number(noAmt.id), { amount: m.amount }, fetcher), {}, fetcher);
-    const who = (await personName(env, e.userId, fetcher)) || "이름 미등록";
+    const who = (await whoFor(env, e.userId, e.channelId, fetcher)) || "이름 미등록";
     await sendWorks(env, e.botId, { channelId: e.channelId }, c.pay_method ? text(summaryText(c, who)) : payButtons(c, who), fetcher);
     return "memo:amount";
   }
@@ -724,7 +738,7 @@ export async function onPay(env: ExpEnv, e: { botId: string; channelId: string; 
   for (const g of group.length ? group : [c]) {
     done.push(await settle(env, await patchClaim(env, Number(g.id), { pay_method: e.pay, reimburse: !isCorp(e.pay) }, fetcher), {}, fetcher));
   }
-  const who = (await personName(env, e.userId, fetcher)) || "이름 미등록";
+  const who = (await whoFor(env, e.userId, e.channelId, fetcher)) || "이름 미등록";
   const msg = done.length > 1 ? groupText(done, who, false) : summaryText(done[0], who).replace(/^접수했어요/, "접수 완료");
   await sendWorks(env, e.botId, { channelId: e.channelId }, text(msg), fetcher);
   return "pay:" + done.map((d) => d.status).join(",");
@@ -737,6 +751,7 @@ export async function handleExpenseEvent(env: ExpEnv, ev: any, botId: string, fe
   const content = ev?.content || {};
   if (!botId) return "no-bot";
   if (ev?.type === "join" || ev?.type === "joined") {
+    if (channelId && channelId === await cashChannel(env, fetcher)) return "join:quiet";   // 직원 경비 방은 안내 없이 (12/4 석원)
     await sendWorks(env, botId, { channelId }, text(
       "경비 도우미예요. 영수증 사진이나 PDF를 올리고 한 줄 메모를 보내 주세요.\n예) 야근 식대 12000 개인카드 · 택시 15000 개인카드\n" +
       "· 처음이면 '이름 홍길동'\n· 이번 달 내 내역은 '내 내역'\n· 잘못 올렸으면 '취소' 또는 '15200 취소'\n· 궁금한 건 그냥 물어보세요"), fetcher);
