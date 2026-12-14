@@ -485,8 +485,7 @@ for (const [label, newAmt, want] of [["더 비쌈 → 차액 새 청구", 21000,
     if (want === "up") {
       assertEquals(extra.map((c) => [c.amount, c.status, c.reimburse, c.pay_method]), [[1600, "제출", true, old.pay_method]]);
     } else {
-      assertEquals(extra.length, 0);
-      assert(old.warnings.includes("차액 회수 필요"));
+      assertEquals(extra.map((c) => [c.amount, c.status, c.reimburse, c.adjust]), [[-1400, "승인", true, true]]);
     }
   });
 }

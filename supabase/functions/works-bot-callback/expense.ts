@@ -709,9 +709,17 @@ async function swapReceipt(env: FileEnv, nw: Claim, od: Claim, fetcher: typeof f
     }, fetcher).then((r) => r.body?.cancel());
     return `${head}\n금액 ${won(before)} → ${won(after)} · 이미 받은 ${won(before)} 말고 차액 ${won(diff)}을 새로 청구했어요. 회계 확인 뒤 다음 이체 때 들어가요.`;
   }
-  // 이미 이체됨 + 더 쌈: 돌려받을 돈 → 회계 담당이 처리 (기록만)
-  await patchClaim(env, Number(od.id), { memo: [od.memo, `영수증 교체로 ${won(-diff)} 덜 듦 → 회수 필요(새 영수증 ${won(after)})`].filter(Boolean).join(" / ").slice(0, 300), warnings: [...(od.warnings || []), "차액 회수 필요"] }, fetcher);
-  return `${head}\n새 영수증이 ${won(-diff)} 적어요 (${won(before)} → ${won(after)}). 이미 ${won(before)}을 받으셔서, 차액 ${won(-diff)}은 회계 담당이 정리할게요.`;
+  // 이미 이체됨 + 더 쌈: 차액만큼 마이너스 건(승인, adjust)을 올려 다음 이체에서 자동으로 뺌 (12/14 석원 "그렇게 해줘")
+  // 회계 화면은 승인 건을 고치지 않으므로 마이너스 금액이 그대로 이체 합계·장부 합계에 반영됨 (장부 합계 = 새 영수증 금액)
+  await rest(env, "expense_claim", {
+    method: "POST", headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({
+      works_user_id: od.works_user_id, bot_id: (od as any).bot_id, channel_id: (od as any).channel_id, spent_on: nw.spent_on || od.spent_on, period: (nw.spent_on || od.spent_on || kstNow()).slice(0, 7),
+      amount: diff, adjust: true, merchant: od.merchant, account: od.account, pay_method: od.pay_method, reimburse: true, evidence_type: (nw as any).evidence_type || (od as any).evidence_type,
+      status: "승인", reviewed_at: new Date().toISOString(), spender: (od as any).spender ?? null, memo: `영수증 교체 차액 (#${od.id} ${won(before)} → ${won(after)}, 다음 이체에서 뺌)`, warnings: [],
+    }),
+  }, fetcher).then((r) => r.body?.cancel());
+  return `${head}\n새 영수증이 ${won(-diff)} 적어요 (${won(before)} → ${won(after)}). 이미 ${won(before)}을 받으셔서, 차액 ${won(-diff)}은 다음 경비 이체 때 빼고 보내요.`;
 }
 
 // 금액·날짜·'전부'로 고르기. 못 고르면 null → talk()가 이어받음
