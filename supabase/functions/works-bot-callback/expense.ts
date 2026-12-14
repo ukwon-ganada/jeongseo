@@ -599,7 +599,7 @@ export async function onText(env: ExpEnv, e: { botId: string; channelId: string;
     // 직원 경비 방: 취소·금액 고치기만 알아듣고 그 밖의 대화엔 답하지 않음 (12/14 석원 "2700원이야 수정해줘"에 무응답이던 것)
     if (cashRoom && !CANCEL_WORD.test(t) && !FIX_WORD.test(t)) return "talk:quiet";
     const r = await talk(env, e.userId, t, fetcher, cashRoom ? e.channelId : "");
-    if (cashRoom && !/^(cancel|fix|spender)/.test(r.tag) && !CANCEL_WORD.test(t) && !FIX_WORD.test(t)) return "talk:quiet";
+    if (cashRoom && !/^(cancel|fix|spender|swap)/.test(r.tag) && !CANCEL_WORD.test(t) && !FIX_WORD.test(t)) return "talk:quiet";
     await say(r.reply);
     return r.tag;
   }
@@ -654,6 +654,7 @@ export async function onText(env: ExpEnv, e: { botId: string; channelId: string;
 // ── 말로 하는 취소·짧은 대화 ────────────────────────────────────────────────
 const CANCEL_WORD = /(취소|지워|삭제|빼\s*줘|빼\s*주세요)/;
 const OPEN_STATUS = ["접수", "정보부족", "제출"];
+const DONE_STATUS = ["승인", "이체완료"];
 // 웍스는 멘션을 <m userNo="…">@사건관리 도우미</m> 로 보냄
 const MENTION = /@\s*사건관리\s*도우미/;
 const MENTION_G = /(<m\b[^>]*>\s*)?@\s*사건관리\s*도우미(\s*<\/m>)?/g;
@@ -665,10 +666,58 @@ async function cancelClaims(env: FileEnv, list: Claim[], fetcher: typeof fetch) 
   for (const c of list) await patchClaim(env, Number(c.id), { status: "취소", hidden: true }, fetcher);
 }
 
+// 새로 올린 건(nw)의 영수증 파일을 원래 건(od)으로 옮기고, 원래 파일은 nw 에 남겨 nw 를 숨김(취소). 금액·상태·이체는 그대로
+async function swapReceipt(env: FileEnv, nw: Claim, od: Claim, fetcher: typeof fetch): Promise<string> {
+  const filesOf = async (id: unknown) => (await rows(await rest(env, `expense_file?select=id&claim_id=eq.${id}`, {}, fetcher))).map((f) => f.id);
+  const oldF = await filesOf(od.id), newF = await filesOf(nw.id);
+  const move = async (ids: unknown[], to: unknown) => {
+    if (!ids.length) return;
+    const r = await rest(env, `expense_file?id=in.(${ids.join(",")})`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ claim_id: to }) }, fetcher);
+    if (!r.ok) throw new Error("영수증 옮기기 실패 " + r.status);
+    await r.body?.cancel();
+  };
+  await move(newF, od.id);
+  await move(oldF, nw.id);
+  const no = (nw as any).ocr || {};
+  await patchClaim(env, Number(od.id), {
+    spent_on: nw.spent_on || od.spent_on, ocr: (nw as any).ocr ?? (od as any).ocr, evidence_type: (nw as any).evidence_type || (od as any).evidence_type,
+    memo: [od.memo, `영수증 교체(${md(kstNow().slice(0, 10))}, 같은 금액 다시 결제, 예전 영수증은 #${nw.id})`].filter(Boolean).join(" / ").slice(0, 300),
+  }, fetcher);
+  await patchClaim(env, Number(nw.id), { status: "취소", hidden: true, memo: `영수증 교체로 #${od.id} 에 붙임 (여기엔 취소된 예전 영수증)` }, fetcher);
+  for (const [id, a] of [[od.id, `영수증 교체 ← #${nw.id}`], [nw.id, `영수증 교체 → #${od.id}`]]) {
+    await rest(env, "expense_log", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ claim_id: id, action: a }) }, fetcher).then((r) => r.body?.cancel()).catch(() => {});
+  }
+  const items = no.items ? ` (${String(no.items).slice(0, 30)})` : "";
+  const head = `영수증을 바꿨어요 · ${od.merchant || ""}${items}\n사용일 ${md(od.spent_on)} → ${md(nw.spent_on || od.spent_on)}`;
+  const before = Number(od.amount || 0), after = Number(nw.amount || 0), diff = after - before;
+  if (!diff) return `${head} · ${won(before)} 그대로, ${od.status === "이체완료" ? "이체도" : "처리 상태도"} 그대로예요. 방금 올린 건은 따로 청구되지 않아요.`;
+  const paid = od.status === "이체완료";
+  if (!paid) {
+    // 아직 이체 전: 금액만 새 영수증대로 (승인된 건이면 회계 확인 대기로 되돌림)
+    await patchClaim(env, Number(od.id), { amount: after, ...(od.status === "승인" ? { status: "제출" } : {}) }, fetcher);
+    return `${head}\n금액 ${won(before)} → ${won(after)}${od.status === "승인" ? " · 회계 담당이 다시 확인해요" : ""}`;
+  }
+  if (diff > 0) {
+    // 이미 이체됨 + 더 비쌈: 차액만 새 건으로 올려 다음 이체 때 받음 (장부 합계 = 새 영수증 금액)
+    await rest(env, "expense_claim", {
+      method: "POST", headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({
+        works_user_id: od.works_user_id, bot_id: (od as any).bot_id, channel_id: (od as any).channel_id, spent_on: nw.spent_on || od.spent_on, period: (nw.spent_on || od.spent_on || kstNow()).slice(0, 7),
+        amount: diff, merchant: od.merchant, account: od.account, pay_method: od.pay_method, reimburse: true, evidence_type: (nw as any).evidence_type || (od as any).evidence_type,
+        status: "제출", spender: (od as any).spender ?? null, memo: `영수증 교체 차액 (#${od.id} ${won(before)} → ${won(after)}, 영수증은 #${od.id})`, warnings: [],
+      }),
+    }, fetcher).then((r) => r.body?.cancel());
+    return `${head}\n금액 ${won(before)} → ${won(after)} · 이미 받은 ${won(before)} 말고 차액 ${won(diff)}을 새로 청구했어요. 회계 확인 뒤 다음 이체 때 들어가요.`;
+  }
+  // 이미 이체됨 + 더 쌈: 돌려받을 돈 → 회계 담당이 처리 (기록만)
+  await patchClaim(env, Number(od.id), { memo: [od.memo, `영수증 교체로 ${won(-diff)} 덜 듦 → 회수 필요(새 영수증 ${won(after)})`].filter(Boolean).join(" / ").slice(0, 300), warnings: [...(od.warnings || []), "차액 회수 필요"] }, fetcher);
+  return `${head}\n새 영수증이 ${won(-diff)} 적어요 (${won(before)} → ${won(after)}). 이미 ${won(before)}을 받으셔서, 차액 ${won(-diff)}은 회계 담당이 정리할게요.`;
+}
+
 // 금액·날짜·'전부'로 고르기. 못 고르면 null → talk()가 이어받음
 export async function cancelBySpeech(env: ExpEnv, userId: string, t: string, fetcher: typeof fetch = fetch): Promise<{ reply: string; tag: string } | null> {
   const open = (await latestClaims(env, userId, 30, fetcher)).filter((c) => OPEN_STATUS.includes(String(c.status)));
-  if (!open.length) return { reply: "취소할 수 있는 건이 없어요. 이미 확인된 건은 회계 담당께 말씀해 주세요.", tag: "cancel:none" };
+  if (!open.length) return null;   // talk()가 이미 이체된 건 목록까지 보고 답함 (12/14 "KTX 취소해줘"에 '없어요'만 하던 것)
   // 날짜·가게·"어제 올린 거" 같은 말은 talk()가 목록을 보고 판단(사용일인지 올린 날인지 Claude가 구분)
   if (/(\d{1,2})\s*(월|[\/.])\s*\d{1,2}|어제|오늘|그제|올린|올렸/.test(t)) return null;
   const am = t.replace(/(\d),(\d{3})/g, "$1$2").match(/(\d{3,})\s*원?/);
@@ -698,8 +747,12 @@ export function looksLikeTalk(t: string): boolean {
 }
 
 const TALK_SCHEMA = {
-  type: "object", additionalProperties: false, required: ["reply", "cancel_ids", "spender_ids", "spender_name", "fixes"],
+  type: "object", additionalProperties: false, required: ["reply", "cancel_ids", "spender_ids", "spender_name", "fixes", "swap"],
   properties: {
+    swap: {
+      type: "object", additionalProperties: false, required: ["new_id", "old_id"], description: "영수증만 바꾸기(같은 금액으로 다시 결제). 없으면 둘 다 0",
+      properties: { new_id: { type: "integer" }, old_id: { type: "integer" } },
+    },
     fixes: {
       type: "array", description: "고칠 건. 사용자가 바른 값을 분명히 말한 항목만 채우고, 안 바꾸는 항목은 amount 0·나머지 빈 문자열",
       items: {
@@ -722,10 +775,14 @@ const HELP = "영수증 사진이나 PDF를 올리고 한 줄 메모(예: 야근
   "· 지우기: '취소'(방금 건) · '15200 취소' · '12월 1일 건 취소' · '방금 거 전부 취소'\n· 이번 달 내역: '내 내역'";
 
 export async function talk(env: ExpEnv, userId: string, t: string, fetcher: typeof fetch = fetch, roomId = ""): Promise<{ reply: string; tag: string }> {
-  const open = (await (roomId ? roomClaims(env, roomId, 30, fetcher) : latestClaims(env, userId, 30, fetcher))).filter((c) => OPEN_STATUS.includes(String(c.status)));
+  const mine = await (roomId ? roomClaims(env, roomId, 40, fetcher) : latestClaims(env, userId, 40, fetcher));
+  const open = mine.filter((c) => OPEN_STATUS.includes(String(c.status)));
+  const done = mine.filter((c) => DONE_STATUS.includes(String(c.status)));      // 확인·이체 끝난 건: 영수증 바꾸기만
   if (!env.anthropicKey) return { reply: HELP, tag: "talk:help" };
   const upDay = (c: Claim) => md(new Date(Date.parse(String(c.created_at)) + 9 * 3600e3).toISOString().slice(0, 10));
-  const list = open.map((c) => `#${c.id} 사용일 ${md(c.spent_on)} · ${c.merchant || "가게 모름"} · ${won(c.amount)} · 올린 때 ${upDay(c)} ${new Date(Date.parse(String(c.created_at)) + 9 * 3600e3).toISOString().slice(11, 16)} · ${c.pay_method || "결제수단 미정"} · ${c.status}`).join("\n") || "(없음)";
+  const line = (c: Claim) => `#${c.id} 사용일 ${md(c.spent_on)} · ${c.merchant || "가게 모름"}${(c as any).ocr?.items ? " (" + String((c as any).ocr.items).slice(0, 40) + ")" : ""} · ${won(c.amount)} · 올린 때 ${upDay(c)} ${new Date(Date.parse(String(c.created_at)) + 9 * 3600e3).toISOString().slice(11, 16)} · ${c.pay_method || "결제수단 미정"} · ${c.status}`;
+  const list = open.map(line).join("\n") || "(없음)";
+  const doneList = done.map(line).join("\n") || "(없음)";
   try {
     const r = await fetcher("https://api.anthropic.com/v1/messages", {
       method: "POST",
@@ -738,8 +795,9 @@ export async function talk(env: ExpEnv, userId: string, t: string, fetcher: type
         system: "당신은 법무법인 정서의 네이버웍스 '경비 방' 도우미입니다. 직원이 영수증을 올려 경비를 정산합니다. " +
           "짧고 친절한 존댓말로 2~4줄 안에 답하세요. 회사 경비·영수증·세무 처리와 상관없는 부탁은 정중히 이 방에서는 경비만 도와드린다고 하세요.\n" +
           "사용자가 특정 건을 취소·삭제해 달라고 분명히 말하면, 아래 목록에서 해당하는 건의 번호를 cancel_ids 에 넣으세요. '사진 잘못 올렸어'·'방금 거'처럼 말하면 가장 최근에 올린 건(목록 맨 위, 올린 시각이 같은 건 모두)입니다. 올린 사람이 아니라 다른 사람이 쓴 경비라고 하면(예: '이건 이예나 변호사가 이용한 내역이야') 해당 건 번호를 spender_ids 에, 그 사람 이름을 spender_name 에 넣으세요. 금액·사용일·가게 이름·계정과목을 고쳐 달라며 바른 값을 말하면(예: '이거 2700원이야 수정해줘', '날짜 12월 8일이야', '이건 여비교통비로 바꿔줘'. 도우미 글 한 줄을 인용했으면 그 줄의 건) fixes 에 넣으세요. 바른 값을 말하지 않았거나 어느 건인지 모르면 넣지 말고 reply 로 짧게 되물으세요. 결제수단을 바꿔 달라면 reply 로 회계 담당이 확인한다고 안내하세요. '이건·이 사진'은 가장 최근에 올린 건들입니다. '모두·전부'면 조건에 맞는 건을 모두 넣으세요. 날짜는 '올린/올렸던'이면 올린 날, 그 밖에는 사용일 기준입니다. 어느 건인지 애매하면 넣지 말고 되물으세요. 그 밖에는 빈 배열.\n" +
+          "표를 취소하고 같은 금액으로 다시 결제했다며 영수증만 바꿔 달라고 하면(예: '방금 올린 건 12월 6일 KTX 다시 산 거야, 영수증만 바꿔줘'), 새로 올린 건 번호를 swap.new_id(취소 가능한 건 목록), 바꿀 원래 건 번호를 swap.old_id(두 목록 어디서든)에 넣으세요. 새 영수증을 아직 안 올렸으면 swap 은 0 으로 두고 새 영수증을 먼저 올린 뒤 다시 말해 달라고 하세요. 아니면 swap 은 둘 다 0.\n" +
           "이 방에서 쓸 수 있는 말:\n" + HELP + "\n결제수단은 영수증에서 자동으로 봅니다(법인카드는 새마을금고 카드뿐, 다른 카드는 개인카드, 현금영수증은 개인현금, 법원 비용처럼 법인 계좌에서 뽑은 현금으로 낸 건은 '직원 경비 방'에 올리면 법인현금 = 환급 없이 세무 증빙만). 안 보이면 버튼으로 묻고, 메모에 쓰면 메모가 우선입니다. 법인카드로 낸 건은 원래 이 방에 올릴 필요가 없습니다. 확인·이체는 회계 담당이 합니다.",
-        messages: [{ role: "user", content: `오늘은 ${md(kstNow().slice(0, 10))}입니다.\n내가 올린 취소 가능한 건:\n${list}\n\n내 말: ${t}` }],
+        messages: [{ role: "user", content: `오늘은 ${md(kstNow().slice(0, 10))}입니다.\n내가 올린 취소 가능한 건:\n${list}\n\n이미 확인·이체된 건(영수증 바꾸기만 가능):\n${doneList}\n\n내 말: ${t}` }],
       }),
     });
     if (!r.ok) { console.error("talk http", r.status, (await r.text()).slice(0, 200)); return { reply: HELP, tag: "talk:help" }; }
@@ -751,6 +809,13 @@ export async function talk(env: ExpEnv, userId: string, t: string, fetcher: type
     if (pick.length) {
       await cancelClaims(env, pick, fetcher);
       return { reply: `취소했어요 · ${pick.map(shortLine).join(", ")}`, tag: "cancel:" + pick.length };
+    }
+    // 영수증만 바꾸기 (12/14 석원: 이미 이체된 KTX 표를 취소하고 같은 값으로 다시 결제 → 영수증만 변경)
+    const nw = open.find((c) => Number(c.id) === Number(out?.swap?.new_id));
+    const od = [...open, ...done].find((c) => Number(c.id) === Number(out?.swap?.old_id));
+    if (nw && od && nw.id !== od.id) {
+      if (!nw.amount) return { reply: "새 영수증 금액을 못 읽었어요. 금액을 숫자로 먼저 보내 주세요.", tag: "swap:noamount" };
+      return { reply: await swapReceipt(env, nw, od, fetcher), tag: Number(nw.amount) === Number(od.amount || 0) ? "swap" : "swap:diff" };
     }
     const fixes = (Array.isArray(out?.fixes) ? out.fixes : []).map((x: any) => {
       const c = open.find((o) => Number(o.id) === Number(x?.id));
