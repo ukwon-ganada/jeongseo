@@ -539,10 +539,17 @@ async function roomClaims(env: FileEnv, channelId: string, n: number, fetcher: t
 }
 
 export async function onText(env: ExpEnv, e: { botId: string; channelId: string; userId: string; text: string }, fetcher: typeof fetch = fetch): Promise<string> {
-  const t = e.text.trim();
+  // "@사건관리 도우미"로 부른 글은 무엇이든 답함 (12/14 석원 "앞으로 @사건관리도우미 이렇게 한 경우는 답변해 주는 것으로 하자")
+  const mentioned = MENTION.test(e.text);
+  const t = e.text.replace(MENTION_G, " ").replace(/<m\b[^>]*>(.*?)<\/m>/g, "$1").replace(/[ \t]+/g, " ").trim();
   const say = (s: string) => sendWorks(env, e.botId, { channelId: e.channelId }, text(s), fetcher);
-  // 직원 경비 방: 영수증 저장·취소 외에는 말하지 않음 (공지·대화에 답장 안 함, 12/4 석원)
+  // 직원 경비 방: 영수증 저장·취소·수정 외에는 말하지 않음 (공지·대화에 답장 안 함, 12/4 석원) — 단 도우미를 부른 글은 답함
   const cashRoom = !!e.channelId && e.channelId === await cashChannel(env, fetcher);
+  const answer = async () => {
+    const r = await talk(env, e.userId, t || "안녕하세요", fetcher, cashRoom ? e.channelId : "");
+    await say(r.reply);
+    return r.tag;
+  };
 
   if (CASH_ROOM_CMD.test(t)) {
     await say("이 방을 직원 경비 방으로 정했어요. 법인 계좌에서 뽑은 현금으로 낸 법원 비용(열람복사·인지·송달료 등) 영수증을 올려 주세요. 이 방 영수증은 직원에게 이체하지 않고 세무 증빙으로만 써요.");
@@ -587,7 +594,8 @@ export async function onText(env: ExpEnv, e: { botId: string; channelId: string;
     if (r) { await say(r.reply); return r.tag; }
   }
   // 질문·인사 등 메모가 아닌 말 → 짧게 대답 (취소 요청도 여기서 알아들으면 처리)
-  if (looksLikeTalk(t)) {
+  if (looksLikeTalk(t) || (mentioned && !parseMemo(t).amount)) {
+    if (mentioned) return await answer();
     // 직원 경비 방: 취소·금액 고치기만 알아듣고 그 밖의 대화엔 답하지 않음 (12/14 석원 "2700원이야 수정해줘"에 무응답이던 것)
     if (cashRoom && !CANCEL_WORD.test(t) && !FIX_WORD.test(t)) return "talk:quiet";
     const r = await talk(env, e.userId, t, fetcher, cashRoom ? e.channelId : "");
@@ -609,7 +617,7 @@ export async function onText(env: ExpEnv, e: { botId: string; channelId: string;
 
   // 그 밖의 글 = 메모. 방금(5분 안) 올린 사진에 붙이거나, 금액을 못 읽은 건에 금액으로 쓰거나, 다음 사진을 기다림
   const m = parseMemo(t);
-  if (cashRoom && !(m.amount || m.caseNo || m.account)) return "talk:quiet";   // 직원 방의 그냥 대화는 메모로도 안 붙임
+  if (cashRoom && !(m.amount || m.caseNo || m.account)) return mentioned ? await answer() : "talk:quiet";   // 직원 방의 그냥 대화는 메모로도 안 붙임
   const recent = (await latestClaims(env, e.userId, 3, fetcher)).filter((c) => Date.now() - Date.parse(String(c.created_at)) < PAIR_MS * 6);
   const noMemo = recent.find((c) => !c.memo && Date.now() - Date.parse(String(c.created_at)) < PAIR_MS && ["접수", "정보부족", "제출"].includes(String(c.status)));
   const noAmt = recent.find((c) => !c.amount && c.status === "정보부족");
@@ -625,7 +633,7 @@ export async function onText(env: ExpEnv, e: { botId: string; channelId: string;
       all.push(await settle(env, p0, {}, fetcher));
     }
     const who = (await whoFor(env, e.userId, e.channelId, fetcher)) || "이름 미등록";
-    if (!cashRoom && ((!before && c.pay_method) || (m.pay && m.pay !== before))) await say(all.length > 1 ? groupText(all.sort((a, b) => Number(a.id) - Number(b.id)), who, false) : summaryText(c, who));
+    if ((!cashRoom && ((!before && c.pay_method) || (m.pay && m.pay !== before))) || mentioned) await say(all.length > 1 ? groupText(all.sort((a, b) => Number(a.id) - Number(b.id)), who, false) : summaryText(c, who));
     return "memo:attached";
   }
   if (noAmt && m.amount && /^[\d,\s원만천]+$/.test(t)) {
@@ -639,12 +647,16 @@ export async function onText(env: ExpEnv, e: { botId: string; channelId: string;
     body: JSON.stringify({ works_user_id: e.userId, channel_id: e.channelId, text: m.text }),
   }, fetcher);
   await ins.body?.cancel();
+  if (mentioned) { await say("메모로 받아 뒀어요. 영수증 사진을 올리면 그 건에 붙일게요."); return "memo:waiting"; }
   return "memo:waiting";
 }
 
 // ── 말로 하는 취소·짧은 대화 ────────────────────────────────────────────────
 const CANCEL_WORD = /(취소|지워|삭제|빼\s*줘|빼\s*주세요)/;
 const OPEN_STATUS = ["접수", "정보부족", "제출"];
+// 웍스는 멘션을 <m userNo="…">@사건관리 도우미</m> 로 보냄
+const MENTION = /@\s*사건관리\s*도우미/;
+const MENTION_G = /(<m\b[^>]*>\s*)?@\s*사건관리\s*도우미(\s*<\/m>)?/g;
 // 수정·변경 요청 (직원 경비 방에서도 이 말에는 꼭 답함, 12/14 석원 "다른 말엔 응답 안 해도 수정 변경 요청에는 응답해줘")
 const FIX_WORD = /(수정|고쳐|고치|바꿔|바꾸|바꿨|변경|잘못|틀렸|틀려|아니라|아니고|정정|원이야|원이에요|원입니다|원임)/;
 const shortLine = (c: Claim) => `${md(c.spent_on)} ${c.merchant || ""} ${won(c.amount)}`.replace(/\s+/g, " ");

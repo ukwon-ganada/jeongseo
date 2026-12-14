@@ -408,3 +408,31 @@ Deno.test("일반 경비 방: '15200원 아니라 1520원이야 수정' → 금�
   assertEquals(db.expense_claim[0].amount, 1520);
   assert(String(sent.at(-1).text).includes("→ 1,520원"));
 });
+
+Deno.test("'@사건관리 도우미'로 부른 글은 직원 경비 방에서도 답함 (12/14)", async () => {
+  _resetExpenseCache();
+  const db: Db = { lw_settings: [{ key: "expense_cash_channel_id", value: "CASH" }] };
+  const { f, sent } = fake(db, { ocrs: [{ date: "2026-12-09", amount: 10000, merchant: "인천지방변호사회", evidence_type: "공공기관 영수증", paid_with: "현금", account: "지급수수료" }] });
+  const inCash = (content: any) => ({ type: "message", source: { userId: "u1", channelId: "CASH" }, content });
+  await handleExpenseEvent(ENV, inCash({ type: "image", fileId: "F60" }), "B", f);
+  let asked = "";
+  const f2: typeof fetch = async (input, init) => {
+    if (new URL(String(input)).host === "api.anthropic.com") { asked = String(init!.body); return Response.json({ stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({ reply: "네, 이 방 영수증은 세무 증빙으로만 써요.", cancel_ids: [], spender_ids: [], spender_name: "", fixes: [] }) }] }); }
+    return f(input, init);
+  };
+  const n = sent.length;
+  // 부르지 않은 그냥 대화는 조용히
+  assertEquals(await handleExpenseEvent(ENV, inCash({ type: "text", text: "이 영수증 어디에 쓰여요?" }), "B", f2), "talk:quiet");
+  assertEquals(await handleExpenseEvent(ENV, inCash({ type: "text", text: "다들 수고하셨습니다" }), "B", f2), "talk:quiet");
+  assertEquals(sent.length, n);
+  // 부르면 답함 (질문이 아니어도)
+  assertEquals(await handleExpenseEvent(ENV, inCash({ type: "text", text: "@사건관리 도우미 이 영수증 어디에 쓰여요?" }), "B", f2), "talk");
+  assertEquals(sent.length, n + 1);
+  assert(!asked.includes("@사건관리"));
+  assertEquals(await handleExpenseEvent(ENV, inCash({ type: "text", text: "<m userNo=\"100012\">@사건관리 도우미</m>\n수고하셨습니다" }), "B", f2), "talk");
+  assert(!asked.includes("<m "));
+  assertEquals(sent.length, n + 2);
+  // 불러서 한 '취소'도 그대로 알아들음
+  assertEquals(await handleExpenseEvent(ENV, inCash({ type: "text", text: "<m userNo=\"100012\">@사건관리 도우미</m> 취소" }), "B", f2), "cancel");
+  _resetExpenseCache();
+});
