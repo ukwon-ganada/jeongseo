@@ -591,7 +591,7 @@ export async function onText(env: ExpEnv, e: { botId: string; channelId: string;
     // 직원 경비 방: 취소·금액 고치기만 알아듣고 그 밖의 대화엔 답하지 않음 (12/14 석원 "2700원이야 수정해줘"에 무응답이던 것)
     if (cashRoom && !CANCEL_WORD.test(t) && !FIX_WORD.test(t)) return "talk:quiet";
     const r = await talk(env, e.userId, t, fetcher, cashRoom ? e.channelId : "");
-    if (cashRoom && !/^(cancel|fix)/.test(r.tag)) return "talk:quiet";
+    if (cashRoom && !/^(cancel|fix|spender)/.test(r.tag) && !CANCEL_WORD.test(t) && !FIX_WORD.test(t)) return "talk:quiet";
     await say(r.reply);
     return r.tag;
   }
@@ -645,7 +645,8 @@ export async function onText(env: ExpEnv, e: { botId: string; channelId: string;
 // ── 말로 하는 취소·짧은 대화 ────────────────────────────────────────────────
 const CANCEL_WORD = /(취소|지워|삭제|빼\s*줘|빼\s*주세요)/;
 const OPEN_STATUS = ["접수", "정보부족", "제출"];
-const FIX_WORD = /(수정|고쳐|바꿔|잘못|틀렸|아니라|아니고|정정)/;
+// 수정·변경 요청 (직원 경비 방에서도 이 말에는 꼭 답함, 12/14 석원 "다른 말엔 응답 안 해도 수정 변경 요청에는 응답해줘")
+const FIX_WORD = /(수정|고쳐|고치|바꿔|바꾸|바꿨|변경|잘못|틀렸|틀려|아니라|아니고|정정|원이야|원이에요|원입니다|원임)/;
 const shortLine = (c: Claim) => `${md(c.spent_on)} ${c.merchant || ""} ${won(c.amount)}`.replace(/\s+/g, " ");
 
 async function cancelClaims(env: FileEnv, list: Claim[], fetcher: typeof fetch) {
@@ -685,13 +686,21 @@ export function looksLikeTalk(t: string): boolean {
 }
 
 const TALK_SCHEMA = {
-  type: "object", additionalProperties: false, required: ["reply", "cancel_ids", "spender_ids", "spender_name", "amount_fixes"],
+  type: "object", additionalProperties: false, required: ["reply", "cancel_ids", "spender_ids", "spender_name", "fixes"],
   properties: {
-    amount_fixes: {
-      type: "array", description: "금액을 고칠 건. 사용자가 올바른 금액을 분명히 말했을 때만",
-      items: { type: "object", additionalProperties: false, required: ["id", "amount"], properties: { id: { type: "integer" }, amount: { type: "integer", description: "올바른 금액(원)" } } },
+    fixes: {
+      type: "array", description: "고칠 건. 사용자가 바른 값을 분명히 말한 항목만 채우고, 안 바꾸는 항목은 amount 0·나머지 빈 문자열",
+      items: {
+        type: "object", additionalProperties: false, required: ["id", "amount", "date", "merchant", "account"],
+        properties: {
+          id: { type: "integer" },
+          amount: { type: "integer", description: "바른 금액(원), 안 바꾸면 0" },
+          date: { type: "string", description: "바른 사용일 YYYY-MM-DD, 안 바꾸면 빈 문자열" },
+          merchant: { type: "string", description: "바른 가게·기관 이름, 안 바꾸면 빈 문자열" },
+          account: { type: "string", enum: ["", ...ACCOUNTS], description: "바른 계정과목, 안 바꾸면 빈 문자열" },
+        },
+      },
     },
-    reply: { type: "string" },
     cancel_ids: { type: "array", items: { type: "integer" } },
     spender_ids: { type: "array", items: { type: "integer" }, description: "실제로 쓴 사람을 바꿀 건 번호" },
     spender_name: { type: "string", description: "실제로 쓴 사람 이름(직함 빼고, 예: 이예나). 올린 사람 본인으로 되돌리면 '본인'. 바꿀 게 없으면 빈 문자열" },
@@ -716,7 +725,7 @@ export async function talk(env: ExpEnv, userId: string, t: string, fetcher: type
         fallbacks: "default",
         system: "당신은 법무법인 정서의 네이버웍스 '경비 방' 도우미입니다. 직원이 영수증을 올려 경비를 정산합니다. " +
           "짧고 친절한 존댓말로 2~4줄 안에 답하세요. 회사 경비·영수증·세무 처리와 상관없는 부탁은 정중히 이 방에서는 경비만 도와드린다고 하세요.\n" +
-          "사용자가 특정 건을 취소·삭제해 달라고 분명히 말하면, 아래 목록에서 해당하는 건의 번호를 cancel_ids 에 넣으세요. '사진 잘못 올렸어'·'방금 거'처럼 말하면 가장 최근에 올린 건(목록 맨 위, 올린 시각이 같은 건 모두)입니다. 올린 사람이 아니라 다른 사람이 쓴 경비라고 하면(예: '이건 이예나 변호사가 이용한 내역이야') 해당 건 번호를 spender_ids 에, 그 사람 이름을 spender_name 에 넣으세요. 금액을 잘못 읽었다며 올바른 금액을 말하면(예: '이거 2700원이야 수정해줘', 도우미 글 한 줄을 인용한 경우 그 줄의 건) amount_fixes 에 {id, amount} 로 넣으세요. 사용자가 금액을 말하지 않았으면 넣지 말고 되물으세요. '이건·이 사진'은 가장 최근에 올린 건들입니다. '모두·전부'면 조건에 맞는 건을 모두 넣으세요. 날짜는 '올린/올렸던'이면 올린 날, 그 밖에는 사용일 기준입니다. 어느 건인지 애매하면 넣지 말고 되물으세요. 그 밖에는 빈 배열.\n" +
+          "사용자가 특정 건을 취소·삭제해 달라고 분명히 말하면, 아래 목록에서 해당하는 건의 번호를 cancel_ids 에 넣으세요. '사진 잘못 올렸어'·'방금 거'처럼 말하면 가장 최근에 올린 건(목록 맨 위, 올린 시각이 같은 건 모두)입니다. 올린 사람이 아니라 다른 사람이 쓴 경비라고 하면(예: '이건 이예나 변호사가 이용한 내역이야') 해당 건 번호를 spender_ids 에, 그 사람 이름을 spender_name 에 넣으세요. 금액·사용일·가게 이름·계정과목을 고쳐 달라며 바른 값을 말하면(예: '이거 2700원이야 수정해줘', '날짜 12월 8일이야', '이건 여비교통비로 바꿔줘'. 도우미 글 한 줄을 인용했으면 그 줄의 건) fixes 에 넣으세요. 바른 값을 말하지 않았거나 어느 건인지 모르면 넣지 말고 reply 로 짧게 되물으세요. 결제수단을 바꿔 달라면 reply 로 회계 담당이 확인한다고 안내하세요. '이건·이 사진'은 가장 최근에 올린 건들입니다. '모두·전부'면 조건에 맞는 건을 모두 넣으세요. 날짜는 '올린/올렸던'이면 올린 날, 그 밖에는 사용일 기준입니다. 어느 건인지 애매하면 넣지 말고 되물으세요. 그 밖에는 빈 배열.\n" +
           "이 방에서 쓸 수 있는 말:\n" + HELP + "\n결제수단은 영수증에서 자동으로 봅니다(법인카드는 새마을금고 카드뿐, 다른 카드는 개인카드, 현금영수증은 개인현금, 법원 비용처럼 법인 계좌에서 뽑은 현금으로 낸 건은 '직원 경비 방'에 올리면 법인현금 = 환급 없이 세무 증빙만). 안 보이면 버튼으로 묻고, 메모에 쓰면 메모가 우선입니다. 법인카드로 낸 건은 원래 이 방에 올릴 필요가 없습니다. 확인·이체는 회계 담당이 합니다.",
         messages: [{ role: "user", content: `오늘은 ${md(kstNow().slice(0, 10))}입니다.\n내가 올린 취소 가능한 건:\n${list}\n\n내 말: ${t}` }],
       }),
@@ -731,20 +740,37 @@ export async function talk(env: ExpEnv, userId: string, t: string, fetcher: type
       await cancelClaims(env, pick, fetcher);
       return { reply: `취소했어요 · ${pick.map(shortLine).join(", ")}`, tag: "cancel:" + pick.length };
     }
-    const fixes = (Array.isArray(out?.amount_fixes) ? out.amount_fixes : [])
-      .map((x: any) => ({ c: open.find((c) => Number(c.id) === Number(x?.id)), amount: Math.round(Number(x?.amount)) }))
-      .filter((x: any) => x.c && Number.isFinite(x.amount) && x.amount > 0 && x.amount < 100_000_000 && x.amount !== Number(x.c.amount));
+    const fixes = (Array.isArray(out?.fixes) ? out.fixes : []).map((x: any) => {
+      const c = open.find((o) => Number(o.id) === Number(x?.id));
+      if (!c) return null;
+      const patch: Record<string, unknown> = {};
+      const amt = Math.round(Number(x?.amount));
+      if (Number.isFinite(amt) && amt > 0 && amt < 100_000_000 && amt !== Number(c.amount)) patch.amount = amt;
+      const d = String(x?.date || "");
+      if (/^20\d\d-\d\d-\d\d$/.test(d) && !Number.isNaN(Date.parse(d)) && d !== c.spent_on) { patch.spent_on = d; patch.period = d.slice(0, 7); }
+      const mer = String(x?.merchant || "").trim().slice(0, 60);
+      if (mer && mer !== c.merchant) patch.merchant = mer;
+      const acc = String(x?.account || "");
+      if ((ACCOUNTS as readonly string[]).includes(acc) && acc !== c.account) patch.account = acc;
+      return Object.keys(patch).length ? { c, patch } : null;
+    }).filter(Boolean) as { c: Claim; patch: Record<string, any> }[];
     if (fixes.length) {
       const lines: string[] = [];
       let fixed: Claim | null = null;
-      for (const x of fixes) {
-        fixed = await settle(env, await patchClaim(env, Number(x.c.id), { amount: x.amount }, fetcher), {}, fetcher);
-        await rest(env, "expense_log", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ claim_id: x.c.id, action: `금액 수정 ${x.c.amount ?? ""}→${x.amount} (웍스)` }) }, fetcher).then((r) => r.body?.cancel()).catch(() => {});
-        lines.push(`${md(x.c.spent_on)} ${x.c.merchant || ""} ${won(x.c.amount)} → ${won(x.amount)}`.replace(/\s+/g, " "));
+      for (const { c, patch } of fixes) {
+        fixed = await settle(env, await patchClaim(env, Number(c.id), patch, fetcher), {}, fetcher);
+        const ch: string[] = [];
+        if (patch.amount) ch.push(`${won(c.amount)} → ${won(patch.amount)}`);
+        if (patch.spent_on) ch.push(`날짜 ${md(c.spent_on)} → ${md(patch.spent_on)}`);
+        if (patch.merchant) ch.push(`${c.merchant || "상호 모름"} → ${patch.merchant}`);
+        if (patch.account) ch.push(`${c.account || "계정 없음"} → ${patch.account}`);
+        await rest(env, "expense_log", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ claim_id: c.id, action: `수정 ${ch.join(", ")} (웍스)`.slice(0, 200) }) }, fetcher).then((r) => r.body?.cancel()).catch(() => {});
+        lines.push(`${md(c.spent_on)} ${c.merchant || ""} ${patch.amount ? "" : won(c.amount)} ${ch.join(" · ")}`.replace(/\s+/g, " ").trim());
       }
       const g = fixed ? (await groupOf(env, fixed, fetcher)).filter((c) => c.status !== "취소") : [];
-      const sum = g.length > 1 ? `\n영수증 ${g.length}장 합계 ${won(g.reduce((a, c) => a + Number(c.amount || 0), 0))}` : "";
-      return { reply: `금액을 고쳤어요 · ${lines.join(", ")}${sum}`, tag: "fix:" + fixes.length };
+      const amtChanged = fixes.some((x) => x.patch.amount);
+      const sum = amtChanged && g.length > 1 ? `\n영수증 ${g.length}장 합계 ${won(g.reduce((a, c) => a + Number(c.amount || 0), 0))}` : "";
+      return { reply: `고쳤어요 · ${lines.join("\n")}${sum}`, tag: "fix:" + fixes.length };
     }
     const sIds = new Set((Array.isArray(out?.spender_ids) ? out.spender_ids : []).map(Number));
     const sName = String(out?.spender_name || "").replace(/\s*(변호사|사무장|실장|과장|대리|주임|님)$/g, "").trim().slice(0, 20);
