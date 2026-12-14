@@ -352,3 +352,48 @@ Deno.test("웍스에서 이름을 못 찾으면 '이름 미등록'으로 접수�
   assert(!sent.some((s) => String(s.text || "").includes("이름 홍길동")));
   assertEquals(db.expense_claim.length, 1);
 });
+
+Deno.test("직원 경비 방: 다른 사람이 '이거 2700원이야 수정해줘' → 금액 고치고 방에 알림 (12/14)", async () => {
+  _resetExpenseCache();
+  const db: Db = { lw_settings: [{ key: "expense_cash_channel_id", value: "CASH" }] };
+  const { f, sent } = fake(db, { ocrs: [
+    { date: "2026-12-09", amount: 21700, merchant: "KB국민은행 인천법원", evidence_type: "공공기관 영수증", paid_with: "현금", account: "세금과공과" },
+    { date: "2026-12-09", amount: 10000, merchant: "인천지방변호사회", evidence_type: "공공기관 영수증", paid_with: "현금", account: "지급수수료" },
+  ] });
+  const inCash = (userId: string, content: any) => ({ type: "message", source: { userId, channelId: "CASH" }, content });
+  await handleExpenseEvent(ENV, inCash("u8", { type: "image", fileId: "F50" }), "B", f);
+  const first = db.expense_claim.find((c) => c.amount === 21700)!;
+  let ai: any = { reply: "", cancel_ids: [], spender_ids: [], spender_name: "", amount_fixes: [{ id: first.id, amount: 2700 }] };
+  let asked = "";
+  const f2: typeof fetch = async (input, init) => {
+    if (new URL(String(input)).host === "api.anthropic.com") { asked = String(init!.body); return Response.json({ stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify(ai) }] }); }
+    return f(input, init);
+  };
+  const n = sent.length;
+  assertEquals(await handleExpenseEvent(ENV, inCash("u1", { type: "text", text: "@사건관리 도우미\n1) 12월 9일 KB국민은행 인천법원 21,700원 · 세금과공과\n\n이거 2700원이야 수정해줘" }), "B", f2), "fix:1");
+  assert(asked.includes(`#${first.id}`));            // 올린 사람이 달라도 방의 건을 보고 고름
+  assertEquals(db.expense_claim.find((c) => c.id === first.id)!.amount, 2700);
+  assertEquals(sent.length, n + 1);
+  const t = String(sent.at(-1).text);
+  assert(t.includes("21,700원 → 2,700원"), t);
+  assert(t.includes("합계 12,700원"), t);
+  // 고칠 게 없는 대화는 여전히 조용히
+  ai = { reply: "몇 원으로 고칠까요?", cancel_ids: [], spender_ids: [], spender_name: "", amount_fixes: [] };
+  assertEquals(await handleExpenseEvent(ENV, inCash("u1", { type: "text", text: "이거 잘못 나왔네" }), "B", f2), "talk:quiet");
+  assertEquals(sent.length, n + 1);
+  _resetExpenseCache();
+});
+
+Deno.test("일반 경비 방: '15200원 아니라 1520원이야 수정' → 금액 고침", async () => {
+  const db: Db = { expense_people: [{ works_user_id: "u1", name: "석원" }] };
+  const { f, sent } = fake(db, { ocr: { date: "2026-12-01", amount: 15200, merchant: "한국철도공사", evidence_type: "카드전표", paid_with: "카드", account: "여비교통비" } });
+  await handleExpenseEvent(ENV, msg({ type: "image", fileId: "F51" }), "B", f);
+  const id = db.expense_claim[0].id;
+  const f2: typeof fetch = async (input, init) => {
+    if (new URL(String(input)).host === "api.anthropic.com") return Response.json({ stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({ reply: "", cancel_ids: [], spender_ids: [], spender_name: "", amount_fixes: [{ id, amount: 1520 }] }) }] });
+    return f(input, init);
+  };
+  assertEquals(await handleExpenseEvent(ENV, msg({ type: "text", text: "15200원 아니라 1520원이야 수정해줘" }), "B", f2), "fix:1");
+  assertEquals(db.expense_claim[0].amount, 1520);
+  assert(String(sent.at(-1).text).includes("→ 1,520원"));
+});
