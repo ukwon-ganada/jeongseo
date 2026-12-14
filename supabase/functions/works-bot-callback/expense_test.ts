@@ -489,3 +489,26 @@ for (const [label, newAmt, want] of [["더 비쌈 → 차액 새 청구", 21000,
     }
   });
 }
+
+Deno.test("회계 담당(다른 사람)이 새 영수증을 올리고 '영수증만 바꿔줘' → 다른 직원의 이체된 건도 바꿈 (12/14 석원·박종덕 건)", async () => {
+  const db: Db = { expense_people: [{ works_user_id: "u1", name: "박종덕" }, { works_user_id: "u2", name: "서석원" }] };
+  const o: any = { ocr: { date: "2026-12-06", amount: 19400, merchant: "한국철도공사", evidence_type: "카드전표", paid_with: "카드", account: "여비교통비", items: "KTX 대전→광명" } };
+  const { f, sent } = fake(db, o);
+  await handleExpenseEvent(ENV, msg({ type: "image", fileId: "F90" }), "B", f);
+  const old = db.expense_claim[0];
+  Object.assign(old, { status: "이체완료" });
+  const m2 = (content: any) => { const ev: any = msg(content); ev.source = { ...ev.source, userId: "u2" }; return ev; };
+  o.ocr = { ...o.ocr, date: "2026-12-10" };
+  await handleExpenseEvent(ENV, m2({ type: "image", fileId: "F91" }), "B", f);
+  const nw = db.expense_claim.at(-1)!;
+  assertEquals(nw.works_user_id, "u2");
+  let asked = "";
+  const f2: typeof fetch = async (input, init) => {
+    if (new URL(String(input)).host === "api.anthropic.com") { asked = String(init!.body); return Response.json({ stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({ reply: "", cancel_ids: [], spender_ids: [], spender_name: "", fixes: [], swap: { new_id: nw.id, old_id: old.id } }) }] }); }
+    return f(input, init);
+  };
+  assertEquals(await handleExpenseEvent(ENV, m2({ type: "text", text: "<m userNo=\"1\">@사건관리 도우미</m> 방금 올린 건 KTX 다시 산 거야, 영수증만 바꿔줘" }), "B", f2), "swap");
+  assert(asked.includes(`#${old.id} 박종덕 건`), asked.slice(0, 2000));
+  assertEquals([old.status, old.spent_on, nw.status], ["이체완료", "2026-12-10", "취소"]);
+  assert(String(sent.at(-1).text).includes("영수증을 바꿨어요"));
+});

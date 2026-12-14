@@ -546,7 +546,7 @@ export async function onText(env: ExpEnv, e: { botId: string; channelId: string;
   // 직원 경비 방: 영수증 저장·취소·수정 외에는 말하지 않음 (공지·대화에 답장 안 함, 12/4 석원) — 단 도우미를 부른 글은 답함
   const cashRoom = !!e.channelId && e.channelId === await cashChannel(env, fetcher);
   const answer = async () => {
-    const r = await talk(env, e.userId, t || "안녕하세요", fetcher, cashRoom ? e.channelId : "");
+    const r = await talk(env, e.userId, t || "안녕하세요", fetcher, cashRoom ? e.channelId : "", e.channelId);
     await say(r.reply);
     return r.tag;
   };
@@ -598,7 +598,7 @@ export async function onText(env: ExpEnv, e: { botId: string; channelId: string;
     if (mentioned) return await answer();
     // 직원 경비 방: 취소·금액 고치기만 알아듣고 그 밖의 대화엔 답하지 않음 (12/14 석원 "2700원이야 수정해줘"에 무응답이던 것)
     if (cashRoom && !CANCEL_WORD.test(t) && !FIX_WORD.test(t)) return "talk:quiet";
-    const r = await talk(env, e.userId, t, fetcher, cashRoom ? e.channelId : "");
+    const r = await talk(env, e.userId, t, fetcher, cashRoom ? e.channelId : "", e.channelId);
     if (cashRoom && !/^(cancel|fix|spender|swap)/.test(r.tag) && !CANCEL_WORD.test(t) && !FIX_WORD.test(t)) return "talk:quiet";
     await say(r.reply);
     return r.tag;
@@ -782,13 +782,18 @@ const TALK_SCHEMA = {
 const HELP = "영수증 사진이나 PDF를 올리고 한 줄 메모(예: 야근 식대 12000 개인카드)를 보내 주세요.\n" +
   "· 지우기: '취소'(방금 건) · '15200 취소' · '12월 1일 건 취소' · '방금 거 전부 취소'\n· 이번 달 내역: '내 내역'";
 
-export async function talk(env: ExpEnv, userId: string, t: string, fetcher: typeof fetch = fetch, roomId = ""): Promise<{ reply: string; tag: string }> {
+export async function talk(env: ExpEnv, userId: string, t: string, fetcher: typeof fetch = fetch, roomId = "", channelId = ""): Promise<{ reply: string; tag: string }> {
   const mine = await (roomId ? roomClaims(env, roomId, 40, fetcher) : latestClaims(env, userId, 40, fetcher));
   const open = mine.filter((c) => OPEN_STATUS.includes(String(c.status)));
-  const done = mine.filter((c) => DONE_STATUS.includes(String(c.status)));      // 확인·이체 끝난 건: 영수증 바꾸기만
+  // 확인·이체 끝난 건: 영수증 바꾸기만. 이 방의 다른 사람 건도 (12/14 석원이 박종덕 건 영수증을 대신 바꾸려다 도움말만 받은 것)
+  const done = (await (channelId ? roomClaims(env, channelId, 60, fetcher) : Promise.resolve(mine))).filter((c) => DONE_STATUS.includes(String(c.status)));
+  const ppl = new Map<string, string>();
+  const uids = [...new Set([...open, ...done].map((c) => String(c.works_user_id || "")).filter(Boolean))];
+  if (uids.length) for (const p of await rows(await rest(env, `expense_people?select=works_user_id,name&works_user_id=in.(${uids.map(enc).join(",")})`, {}, fetcher))) ppl.set(String(p.works_user_id), String(p.name));
+  const owner = (c: Claim) => (String(c.works_user_id) === userId ? "내 건" : `${ppl.get(String(c.works_user_id)) || "다른 직원"} 건`);
   if (!env.anthropicKey) return { reply: HELP, tag: "talk:help" };
   const upDay = (c: Claim) => md(new Date(Date.parse(String(c.created_at)) + 9 * 3600e3).toISOString().slice(0, 10));
-  const line = (c: Claim) => `#${c.id} 사용일 ${md(c.spent_on)} · ${c.merchant || "가게 모름"}${(c as any).ocr?.items ? " (" + String((c as any).ocr.items).slice(0, 40) + ")" : ""} · ${won(c.amount)} · 올린 때 ${upDay(c)} ${new Date(Date.parse(String(c.created_at)) + 9 * 3600e3).toISOString().slice(11, 16)} · ${c.pay_method || "결제수단 미정"} · ${c.status}`;
+  const line = (c: Claim) => `#${c.id} ${owner(c)} · 사용일 ${md(c.spent_on)} · ${c.merchant || "가게 모름"}${(c as any).ocr?.items ? " (" + String((c as any).ocr.items).slice(0, 40) + ")" : ""} · ${won(c.amount)} · 올린 때 ${upDay(c)} ${new Date(Date.parse(String(c.created_at)) + 9 * 3600e3).toISOString().slice(11, 16)} · ${c.pay_method || "결제수단 미정"} · ${c.status}`;
   const list = open.map(line).join("\n") || "(없음)";
   const doneList = done.map(line).join("\n") || "(없음)";
   try {
@@ -803,9 +808,9 @@ export async function talk(env: ExpEnv, userId: string, t: string, fetcher: type
         system: "당신은 법무법인 정서의 네이버웍스 '경비 방' 도우미입니다. 직원이 영수증을 올려 경비를 정산합니다. " +
           "짧고 친절한 존댓말로 2~4줄 안에 답하세요. 회사 경비·영수증·세무 처리와 상관없는 부탁은 정중히 이 방에서는 경비만 도와드린다고 하세요.\n" +
           "사용자가 특정 건을 취소·삭제해 달라고 분명히 말하면, 아래 목록에서 해당하는 건의 번호를 cancel_ids 에 넣으세요. '사진 잘못 올렸어'·'방금 거'처럼 말하면 가장 최근에 올린 건(목록 맨 위, 올린 시각이 같은 건 모두)입니다. 올린 사람이 아니라 다른 사람이 쓴 경비라고 하면(예: '이건 이예나 변호사가 이용한 내역이야') 해당 건 번호를 spender_ids 에, 그 사람 이름을 spender_name 에 넣으세요. 금액·사용일·가게 이름·계정과목을 고쳐 달라며 바른 값을 말하면(예: '이거 2700원이야 수정해줘', '날짜 12월 8일이야', '이건 여비교통비로 바꿔줘'. 도우미 글 한 줄을 인용했으면 그 줄의 건) fixes 에 넣으세요. 바른 값을 말하지 않았거나 어느 건인지 모르면 넣지 말고 reply 로 짧게 되물으세요. 결제수단을 바꿔 달라면 reply 로 회계 담당이 확인한다고 안내하세요. '이건·이 사진'은 가장 최근에 올린 건들입니다. '모두·전부'면 조건에 맞는 건을 모두 넣으세요. 날짜는 '올린/올렸던'이면 올린 날, 그 밖에는 사용일 기준입니다. 어느 건인지 애매하면 넣지 말고 되물으세요. 그 밖에는 빈 배열.\n" +
-          "표를 취소하고 같은 금액으로 다시 결제했다며 영수증만 바꿔 달라고 하면(예: '방금 올린 건 12월 6일 KTX 다시 산 거야, 영수증만 바꿔줘'), 새로 올린 건 번호를 swap.new_id(취소 가능한 건 목록), 바꿀 원래 건 번호를 swap.old_id(두 목록 어디서든)에 넣으세요. 새 영수증을 아직 안 올렸으면 swap 은 0 으로 두고 새 영수증을 먼저 올린 뒤 다시 말해 달라고 하세요. 아니면 swap 은 둘 다 0.\n" +
+          "표를 취소하고 같은 금액으로 다시 결제했다며 영수증만 바꿔 달라고 하면(예: '방금 올린 건 12월 6일 KTX 다시 산 거야, 영수증만 바꿔줘'), 새로 올린 건 번호를 swap.new_id(취소 가능한 건 목록), 바꿀 원래 건 번호를 swap.old_id(두 목록 어디서든)에 넣으세요. 원래 건은 다른 직원의 건일 수도 있습니다(회계 담당이 대신 올린 경우). 원래 건을 목록에서 못 찾으면 swap 은 0 으로 두고 어느 건인지(사용일·구간·금액) 되물으세요. 새 영수증을 아직 안 올렸으면 swap 은 0 으로 두고 새 영수증을 먼저 올린 뒤 다시 말해 달라고 하세요. 아니면 swap 은 둘 다 0.\n" +
           "이 방에서 쓸 수 있는 말:\n" + HELP + "\n결제수단은 영수증에서 자동으로 봅니다(법인카드는 새마을금고 카드뿐, 다른 카드는 개인카드, 현금영수증은 개인현금, 법원 비용처럼 법인 계좌에서 뽑은 현금으로 낸 건은 '직원 경비 방'에 올리면 법인현금 = 환급 없이 세무 증빙만). 안 보이면 버튼으로 묻고, 메모에 쓰면 메모가 우선입니다. 법인카드로 낸 건은 원래 이 방에 올릴 필요가 없습니다. 확인·이체는 회계 담당이 합니다.",
-        messages: [{ role: "user", content: `오늘은 ${md(kstNow().slice(0, 10))}입니다.\n내가 올린 취소 가능한 건:\n${list}\n\n이미 확인·이체된 건(영수증 바꾸기만 가능):\n${doneList}\n\n내 말: ${t}` }],
+        messages: [{ role: "user", content: `오늘은 ${md(kstNow().slice(0, 10))}입니다.\n내가 올린 취소 가능한 건:\n${list}\n\n이 방에서 이미 확인·이체된 건(영수증 바꾸기만 가능, 다른 직원 건 포함):\n${doneList}\n\n내 말: ${t}` }],
       }),
     });
     if (!r.ok) { console.error("talk http", r.status, (await r.text()).slice(0, 200)); return { reply: HELP, tag: "talk:help" }; }
