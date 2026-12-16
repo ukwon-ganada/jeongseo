@@ -124,7 +124,8 @@ export async function buildPlan(env: Env, today: string, fetcher: typeof fetch =
     for (const dl0 of dls) {
       const code = nz(c.l_code);
       const pf = pdfFiled(dl0, filesOf(Number(c.l_num)));
-      const dl: Deadline = pf ? { ...dl0, st: "done", doneOn: pf, hold: "방에 PDF 올라옴 " + Number(pf.slice(5, 7)) + "." + pf.slice(8, 10) + " (제출 추정)" } : dl0;
+      // 불변기한이라 알림은 끄지 않고 표시만 바꾼다(석원 2026-12-16). 나의사건에 제출 줄이 들어오면 그때 멈춘다
+      const dl: Deadline = pf ? { ...dl0, why: nz(dl0.why) + " · 방에 PDF 올라옴 " + Number(pf.slice(5, 7)) + "." + pf.slice(8, 10) + ", 제출 추정" } : dl0;
       const muted = isMuted(mutes, code, dl.kind, dl.d);
       // 우리는 상소 안 함(방 글 또는 [상소 안 함] 확정) → 상소 기한은 더 알리지 않고 검사 상소 여부만 알린다
       const conf = cf.get(cfKey(code, dl.kind, dl.d));
