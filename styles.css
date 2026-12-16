@@ -1829,3 +1829,18 @@ body.contract-locked .ct-bb-sign{pointer-events:none;color:var(--success)!import
 .creg-del:hover{background:rgba(192,57,43,.06);}
 .creg-btn{flex:0 0 auto!important;height:40px;padding:0 18px;font-size:14px;border-radius:10px;}
 @media (prefers-reduced-motion:reduce){.creg-drawer,.creg-scrim{transition:none;}}
+
+/* ═══ 폰 홈: 합의 사이트 등 다른 화면을 오갈 때 하단 흰 공간 방지 ═══
+   ① 홈 화면 높이를 '실제 보이는 화면'(dvh)에 맞춤 → 주소창이 보였다 사라져도 하단바가 화면 맨 아래에 붙음
+   ② 홈이 떠 있을 때 뒤쪽 바탕(html·body)도 홈 테마색으로 → 튕김(바운스)·높이 어긋남 때 흰색이 비치지 않음 */
+@media (max-width:767px){
+  #screen-home.active{height:100vh;height:100dvh;min-height:0;overflow:hidden;}
+  #screen-home .home-main{height:100%;min-height:0;}
+  #screen-home .hm-mobile{min-height:0;}
+  .sw-swipe{min-height:0;}
+  .sw-tabbar{flex-shrink:0;}
+  html:has(#screen-home.active .hm-mobile[data-theme=light]),
+  body:has(#screen-home.active .hm-mobile[data-theme=light]){background:#f4f3f0;overscroll-behavior:none;}
+  html:has(#screen-home.active .hm-mobile[data-theme=dark]),
+  body:has(#screen-home.active .hm-mobile[data-theme=dark]){background:#0d0d0d;overscroll-behavior:none;}
+}
