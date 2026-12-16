@@ -416,6 +416,11 @@
   }
   function busy(id, on, txt) { var b = document.getElementById(id); if (b) { b.disabled = on; if (txt != null) b.textContent = txt; } }
   window.agSaveImage = function () {
+    if (typeof html2canvas !== 'function' || !(window.jspdf || window.jsPDF)) {   // 저장 도구를 아직 안 받았으면 받고 다시
+      busy('ag-btn-img', true, '준비 중…');
+      return window.ensurePdfLibs().then(function () { busy('ag-btn-img', false); window.agSaveImage(); })
+        .catch(function (e) { busy('ag-btn-img', false, '사진 다운로드'); alert(e.message); });
+    }
     if (typeof html2canvas !== 'function') { alert('이미지 모듈을 불러오지 못했습니다.'); return; }
     busy('ag-btn-img', true, '만드는 중…');
     captureCanvas().then(cvToBlob).then(function (blob) {
@@ -424,6 +429,11 @@
       .then(function () { busy('ag-btn-img', false, '사진 다운로드'); });
   };
   window.agSavePdf = function () {
+    if (typeof html2canvas !== 'function' || !(window.jspdf || window.jsPDF)) {   // 저장 도구를 아직 안 받았으면 받고 다시
+      busy('ag-btn-pdf', true, '준비 중…');
+      return window.ensurePdfLibs().then(function () { busy('ag-btn-pdf', false); window.agSavePdf(); })
+        .catch(function (e) { busy('ag-btn-pdf', false, 'PDF 다운로드'); alert(e.message); });
+    }
     if (typeof html2canvas !== 'function') { alert('이미지 모듈을 불러오지 못했습니다.'); return; }
     var jsPDFCtor = (window.jspdf && window.jspdf.jsPDF) ? window.jspdf.jsPDF : (window.jsPDF || null);
     if (!jsPDFCtor) { alert('PDF 모듈을 불러오지 못했습니다.'); return; }
