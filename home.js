@@ -191,9 +191,22 @@ window.homeDevToast = function () {
 };
 
 /* ── 합의 관리 시스템으로 이동 (하단바 합의 탭) ── */
+/* 예전엔 이 창 자체를 합의 사이트로 바꿨음(location.href) → 돌아올 때 정서 앱을 처음부터 다시 읽느라 느리고,
+   아이폰 홈 화면 앱에서는 돌아온 뒤 화면 높이가 잘못 계산돼 하단바 아래에 흰 공간이 남는 문제가 있었음.
+   이제 새 창(아이폰 앱이면 위로 뜨는 브라우저 화면)으로 열어, 정서 앱은 그대로 둔 채 '완료'/닫기로 바로 돌아옴.
+   새 창이 막히면(팝업 차단) 예전 방식으로 이동. */
 window.goSettlement = function () {
-  window.location.href = 'https://settlement-system-ivory.vercel.app';
+  var url = 'https://settlement-system-ivory.vercel.app';
+  var w = null;
+  try { w = window.open(url, '_blank'); } catch (e) {}
+  if (w) { try { w.opener = null; } catch (e) {} }   // 열린 사이트가 이 창을 건드리지 못하게
+  else window.location.href = url;
 };
+
+/* 다른 화면(앱 밖)에서 돌아왔을 때 화면이 아래로 밀려 있지 않게 맨 위로 */
+window.addEventListener('pageshow', function (e) {
+  if (e.persisted) { try { window.scrollTo(0, 0); } catch (err) {} }
+});
 
 /* ── ③-C 전체 기능 화면 렌더 ── */
 function renderMoreScreen() {
