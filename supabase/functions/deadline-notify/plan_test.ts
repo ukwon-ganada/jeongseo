@@ -58,3 +58,10 @@ Deno.test("우리 법인 수신 기록 없는 이유서 기한은 마감 지나�
   assertEquals(pick(dl("2026-12-08", w), "x", "2026-12-09", []).send, false);
   assertEquals(pick(dl("2026-12-08"), "x", "2026-12-09", []).send, false);
 });
+
+import { isClosedTitle } from "./handler.ts";
+Deno.test("[종결] 방 제목 알아보기 (김종근 2026-12-16)", () => {
+  assertEquals(isClosedTitle("[종결]%!★(형/고소)김종근_사기및배임_인천지방검찰청 2026형제568014"), true);
+  assertEquals(isClosedTitle("(종결/병합)★(형/피의자)박큰별"), true);
+  assertEquals(isClosedTitle("서)신)★(형/피)박큰별_사기"), false);
+});

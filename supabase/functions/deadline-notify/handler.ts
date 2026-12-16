@@ -20,6 +20,8 @@ export type Env = AuthEnv & { sbUrl: string; sbKey: string; bots?: string[] };
 const API = "https://www.worksapis.com/v1.0";
 const nz = (v: unknown) => (v == null ? "" : String(v).trim());
 const enc = encodeURIComponent;
+// 방 제목 맨 앞 [종결]·(종결/병합) 같은 표시
+export const isClosedTitle = (t: unknown) => /^\s*[\[(]\s*종결/.test(String(t ?? ""));
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
 const kstToday = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
 const addDays = (d: string, n: number) => new Date(Date.parse(d + "T00:00:00Z") + n * 864e5).toISOString().slice(0, 10);
@@ -62,7 +64,10 @@ export async function buildPlan(env: Env, today: string, fetcher: typeof fetch =
   const trigNums = [...new Set(trig.map((x) => Number(x.l_num)).filter(Boolean))];
 
   // 2) 방 목록(종결 방 제외)과 사건 정보
-  const rooms = await restAll(env, `works_room_case?select=channel_id,l_num,case_no,is_primary,status,room_title&status=eq.대상&order=is_primary.desc,updated_at.desc`, fetcher);
+  // 방 제목이 [종결]로 바뀌어도 status가 '대상'으로 남는 방이 있다 → 제목으로도 뺀다 (석원 2026-12-16, 김종근 [종결] 방 항고 알림)
+  const allRooms = await restAll(env, `works_room_case?select=channel_id,l_num,case_no,is_primary,status,room_title&status=eq.대상&order=is_primary.desc,updated_at.desc`, fetcher);
+  const closedNums = new Set(allRooms.filter((r) => isClosedTitle(r.room_title)).map((r) => Number(r.l_num)).filter(Boolean));
+  const rooms = allRooms.filter((r) => !isClosedTitle(r.room_title));
   const roomNums = [...new Set(rooms.map((r) => Number(r.l_num)).filter((n) => n && Number.isFinite(n)))];
   const nums = [...new Set([...trigNums, ...roomNums])];
   const cases: any[] = [];
@@ -74,7 +79,9 @@ export async function buildPlan(env: Env, today: string, fetcher: typeof fetch =
   for (const r of rooms) if (r.l_num) (roomsOf.get(Number(r.l_num)) || roomsOf.set(Number(r.l_num), []).get(Number(r.l_num))!).push(r);
 
   // 3) 재판 단계 대상 사건: 형사·진행·서고은 팀(또는 담당 칸이 비었는데 우리 방이 있는 사건)
+  // [종결] 방에만 연결된 사건은 '방 없는 기한'으로도 보내지 않는다
   const courtCases = trigNums.map((n) => caseBy.get(n)).filter((c) => c && /형사/.test(nz(c.l_kind)) && nz(c.state) !== "종결" &&
+    !(closedNums.has(Number(c.l_num)) && !roomsOf.has(Number(c.l_num))) &&
     (isTeamCase(c.charge_lawyer) || (!nz(c.charge_lawyer) && roomsOf.has(Number(c.l_num)))));
   // 같은 방에 함께 연결된 다른 사건(병합 판단용)도 진행내역을 읽는다
   const otherNums = new Map<number, number[]>();
