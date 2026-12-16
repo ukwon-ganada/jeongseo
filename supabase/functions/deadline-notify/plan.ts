@@ -141,3 +141,18 @@ export function prosTrackLines(code: string, kind: string, due: string, today: s
   if (sent.some((r) => r.body.includes(code) && r.body.includes(head))) return [];
   return [head + "  (" + kind + " 마감 " + md(due) + " 지남)", "    나의사건에 검사 " + kind + "장이 아직 보이지 않습니다"];
 }
+
+// 방에 올라온 최종 제출본 PDF로 제출 추정 (석원 2026-12-16, 이홍권 2026노100235: 12.15 17시 제출, 나의사건 반영은 다음 날)
+//  · 서면 이름(항소이유서·상고이유서·항소장·상고장)이 파일 이름에 있는 PDF만. 한글 파일은 초안이라 세지 않는다
+//  · 답변서·의견서처럼 다른 서면, 마감 20일(상소장은 7일) 전보다 이른 파일은 빼고, 마감일까지 올라온 것만
+export type RoomFile = { l_num: number; file_name: string; posted_at: string };
+const FILE_DOC: Record<string, string> = { 항소이유서: "항소이유서", 상고이유서: "상고이유서", 항소: "항소장", 상고: "상고장" };
+export function pdfFiled(dl: Deadline, files: RoomFile[]): string | undefined {
+  const doc = FILE_DOC[dl.kind];
+  if (!doc || !dl.d || dl.st !== "open") return undefined;
+  const lo = new Date(Date.parse(dl.d) - (/이유서$/.test(dl.kind) ? 22 : 9) * 864e5).toISOString().slice(0, 10);
+  const day = (iso: string) => new Date(Date.parse(iso) + 9 * 3600e3).toISOString().slice(0, 10);
+  const hit = (files || []).filter((f) => /\.pdf$/i.test(f.file_name) && f.file_name.replace(/\s/g, "").includes(doc) && !/답변|의견|보충|요지|첨부|별지/.test(f.file_name))
+    .map((f) => day(f.posted_at)).filter((d) => d >= lo && d <= dl.d).sort();
+  return hit[0];
+}

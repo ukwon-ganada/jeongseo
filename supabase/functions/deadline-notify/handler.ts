@@ -14,7 +14,7 @@
 import { computeDeadlines, type Deadline, type OtherCase } from "../case-view/deadlines.ts";
 import { computeInvDeadlines } from "../case-view/inv_deadlines.ts";
 import { worksToken, type AuthEnv } from "../meet-sync/works_auth.ts";
-import { APPEAL_KINDS, card, isTeamCase, pick, prosTrackLines, roomMessage, deadlineLines, waiveFor, type SentRow, type Waive } from "./plan.ts";
+import { APPEAL_KINDS, card, isTeamCase, pick, prosTrackLines, roomMessage, deadlineLines, waiveFor, type SentRow, type Waive, pdfFiled, type RoomFile } from "./plan.ts";
 
 export type Env = AuthEnv & { sbUrl: string; sbKey: string; bots?: string[] };
 const API = "https://www.worksapis.com/v1.0";
@@ -113,11 +113,18 @@ export async function buildPlan(env: Env, today: string, fetcher: typeof fetch =
   const waives: Waive[] = (await restAll(env, `appeal_waive?select=channel_id,works_user_id,said_at&said_at=gte.${addDays(today, -60)}`, fetcher).catch(() => []))
     .map((w) => ({ channel_id: nz(w.channel_id), works_user_id: nz(w.works_user_id), said_at: nz(w.said_at) }));
 
+  // 방에 올라온 서면 PDF(case_file) — 나의사건 반영 전 제출 추정용
+  const files: RoomFile[] = (await restAll(env, `case_file?select=l_num,file_name,posted_at&content_type=eq.application/pdf&posted_at=gte.${addDays(today, -40)}`, fetcher).catch(() => []))
+    .map((f) => ({ l_num: Number(f.l_num), file_name: nz(f.file_name), posted_at: nz(f.posted_at) }));
+  const filesOf = (n: number) => files.filter((f) => f.l_num === n);
+
   const plan: Plan = { today, rooms: [], items: [], noRoom: [], all: [], toConfirm: [] };
   const perRoom = new Map<string, { code: string; client: string; charge: string; lines: string[]; cards: any[] }>();
   const add = (c: any, room: any | null, dls: Deadline[], codeShown: string) => {
-    for (const dl of dls) {
+    for (const dl0 of dls) {
       const code = nz(c.l_code);
+      const pf = pdfFiled(dl0, filesOf(Number(c.l_num)));
+      const dl: Deadline = pf ? { ...dl0, st: "done", doneOn: pf, hold: "방에 PDF 올라옴 " + Number(pf.slice(5, 7)) + "." + pf.slice(8, 10) + " (제출 추정)" } : dl0;
       const muted = isMuted(mutes, code, dl.kind, dl.d);
       // 우리는 상소 안 함(방 글 또는 [상소 안 함] 확정) → 상소 기한은 더 알리지 않고 검사 상소 여부만 알린다
       const conf = cf.get(cfKey(code, dl.kind, dl.d));

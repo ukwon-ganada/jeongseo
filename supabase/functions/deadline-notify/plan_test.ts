@@ -65,3 +65,14 @@ Deno.test("[종결] 방 제목 알아보기 (김종근 2026-12-16)", () => {
   assertEquals(isClosedTitle("(종결/병합)★(형/피의자)박큰별"), true);
   assertEquals(isClosedTitle("서)신)★(형/피)박큰별_사기"), false);
 });
+
+import { pdfFiled } from "./plan.ts";
+Deno.test("방에 올라온 이유서 PDF로 제출 추정 (이홍권 2026노100235, 2026-12-16)", () => {
+  const f = (file_name: string, posted_at: string) => ({ l_num: 3133, file_name, posted_at });
+  const d = dl("2026-12-16");
+  assertEquals(pdfFiled(d, [f("이흥권_2026노100235_항소이유서_261215.pdf", "2026-12-15T06:07:14Z")]), "2026-12-15");
+  assertEquals(pdfFiled(d, [f("항소이유서.이흥권.20261211.작성_박.hwpx", "2026-12-14T00:27:43Z")]), undefined);
+  assertEquals(pdfFiled(d, [f("항소이유서에 대한 답변서.pdf", "2026-12-15T06:00:00Z")]), undefined);
+  assertEquals(pdfFiled(d, [f("항소이유서.pdf", "2026-11-01T06:00:00Z")]), undefined);
+  assertEquals(pdfFiled({ ...d, st: "done" as const }, [f("항소이유서.pdf", "2026-12-15T06:00:00Z")]), undefined);
+});
