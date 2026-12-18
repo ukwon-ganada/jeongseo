@@ -150,6 +150,13 @@ const OUR_FIRM = /법무법인\s*정서/;
 // 맡은 자리를 모르면(선임계에 "변호인 법무법인 정서"만 있음) 선임 이후 가려진 자리가 한 곳뿐일 때만 그 자리로 본다.
 const MASKED = /^(\S*?)\s*(변호인|소송대리인)\s+법O{6}(?!O)/;
 const OUR_ROLE = /^(\S*?)\s*(변호인|소송대리인)\s+법무법인\s*정서/;
+// 국선 사건(2026-12-18 석원, 2026고단166): 법원이 법인이 아니라 변호사 개인을 선정해 기록에 "법무법인 정서"가 안 나온다.
+//   송달 줄엔 "피고인4 변호인  서고은"처럼 이름이 그대로, 서면 줄엔 "피고인4 변호인  서OO"처럼 가려져 나온다.
+//   → 우리 변호사 이름이 그대로 나온 자리(피고인4)와 성(서)이 같은 가려진 서면은, 그 이름이 처음 보인 날 이후면 우리 것.
+//   같은 성의 다른 국선 변호사(예: 피고인들의 변호인 박OO = 박선정)는 자리가 달라 빠진다.
+export const OUR_LAWYERS = ["서고은", "정필성", "김홍일", "양선화", "손영우", "이예나", "우승민", "강현구", "박종덕"];
+const OUR_PERSON = new RegExp("^(\\S*?)\\s*(?:변호인|소송대리인)\\s+(" + OUR_LAWYERS.join("|") + ")(?![가-힣])");
+const MASKED_PERSON = /^(\S*?)\s*(?:변호인|소송대리인)\s+([가-힣])O{1,3}(?=\s)/;
 const APPEAL_BRIEF = /(항소|상고)\s*(보충\s*)?이유서/;
 // 낸 사람: 전자소송 앞머리 그대로("피고인2 변호인" → 피고인2 변호인, 우리 법인이면 우리)
 function filerOf(c: string): string {
@@ -167,13 +174,30 @@ export function ourFilingTest(list: any[]): (e: any) => boolean {
     const seen = new Set(list.filter((e) => e.lp_set === "서면" && day(e) >= since).map((e) => nz(e.lp_contents).match(MASKED)?.[1]).filter((r) => r != null) as string[]);
     if (seen.size === 1) roles.add([...seen][0]);
   }
+  // 국선: 자리 → { 성, 처음 보인 날 }
+  const person = new Map<string, { sur: Set<string>; since: string }>();
+  for (const e of list) {
+    const m = nz(e.lp_contents).match(OUR_PERSON);
+    if (!m || !m[1] || !day(e)) continue;
+    const p = person.get(m[1]) || person.set(m[1], { sur: new Set(), since: day(e) }).get(m[1])!;
+    p.sur.add(m[2][0]);
+    if (day(e) < p.since) p.since = day(e);
+  }
   return (e: any) => {
     if (e.lp_set !== "서면") return false;
     const c = nz(e.lp_contents);
     if (OUR_FIRM.test(c)) return true;
+    if (OUR_PERSON.test(c)) return true;
     const m = c.match(MASKED);
-    return !!m && !!since && day(e) >= since && roles.has(m[1]);
+    if (m && since && day(e) >= since && roles.has(m[1])) return true;
+    const q = c.match(MASKED_PERSON);
+    const p = q && person.get(q[1]);
+    return !!p && p.sur.has(q![2]) && day(e) >= p.since;
   };
+}
+// 우리 서면 줄 제목: 앞머리(누가 냈는지)를 떼어 서류 이름만 ("피고인5 변호인  서OO 변론요지서 제출" → "변론요지서 제출")
+export function ourTitle(c: string): string {
+  return c.replace(/^.*?(법무법인\s*정서|법O{6}(?!O))\s*/, "").replace(new RegExp("^\\S*?\\s*(?:변호인|소송대리인)\\s+(?:" + OUR_LAWYERS.join("|") + "|[가-힣]O{1,3})\\s+"), "") || c;
 }
 export const PREFILL_FROM_LAWWARE = true;
 export const INFO_FIELDS = ["case_name", "client_name", "client_rrn", "client_phone", "lawyer", "court_dept", "court_phone", "investigator", "investigator_phone", "memo", "extra_phones"] as const;
@@ -253,7 +277,7 @@ export function shapeCase(c: any, evs: any[], opts: { today: string; linked: str
       const future = d >= today;
       events.push({ d, k: future ? "due" : verdict ? "ours" : "done", g: "hearing", t: (future ? "" : verdict ? "" : "출석 ") + t, f: null, row: e.lp_num, lc: c.l_num });
     } else if (ours(e)) {
-      events.push({ d, k: "ours", g: "ours", t: nz(e.lp_contents).replace(/^.*?(법무법인\s*정서|법O{6}(?!O))\s*/, "") || nz(e.lp_contents), f: null, lp: e.lp_num, row: e.lp_num, lc: c.l_num });
+      events.push({ d, k: "ours", g: "ours", t: ourTitle(nz(e.lp_contents)), f: null, lp: e.lp_num, row: e.lp_num, lc: c.l_num });
     } else if (e.lp_set === "서면" && APPEAL_BRIEF.test(nz(e.lp_contents)) && !/^\s*검사/.test(nz(e.lp_contents)) && ourNo(nz(e.lp_contents))) {
       // 불변기한 서면(항소·상고이유서)은 국선·피고인이 낸 것도 남긴다 (2026-11-19 석원, 이강효 사건)
       events.push({ d, k: "done", g: "filing", w: 2, t: (nz(e.lp_contents).match(APPEAL_BRIEF) || [""])[0].replace(/\s+/g, "") + " 제출 (" + filerOf(nz(e.lp_contents)) + ")", f: null, row: e.lp_num, lc: c.l_num });

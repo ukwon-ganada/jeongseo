@@ -1,5 +1,5 @@
 // 실행: deno test supabase/functions/case-view/shape_test.ts
-import { CONTRACT_RE, attachChatFiles, attachJudgment, attachContract, byDay, earliestAccept, attachFinalFiles, caseNoVariants, caseNosIn, cleanPhones, infoFields, mergeMeets, ourFilingTest, shapeCase, smsGist } from "./handler.ts";
+import { CONTRACT_RE, attachChatFiles, attachJudgment, attachContract, byDay, earliestAccept, attachFinalFiles, caseNoVariants, caseNosIn, cleanPhones, infoFields, mergeMeets, ourFilingTest, shapeCase, smsGist, ourTitle } from "./handler.ts";
 function assert(c: unknown, m: string) { if (!c) throw new Error(m); }
 
 Deno.test("사건번호 후보", () => {
@@ -174,6 +174,25 @@ Deno.test("법원 기록에서 가려진 우리 이름(법OOOOOO)도 우리 서�
   // 맡은 자리를 모를 때: 선임 뒤 가려진 자리가 하나뿐이면 그 자리
   const u = ourFilingTest([L("2026-11-02", "서면", "변호인  법무법인 정서 변호인선임계 제출"), L("2026-11-03", "서면", "피고인1 변호인  법OOOOOO 기일변경신청서 제출")]);
   assertEquals(u(L("2026-11-03", "서면", "피고인1 변호인  법OOOOOO 기일변경신청서 제출")), true);
+});
+
+Deno.test("국선: 개인 이름이 가려진 우리 서면(서OO)도 우리 것, 같은 성 다른 변호사는 아님 (2026고단166)", () => {
+  const L = (d: string, set: string, c: string) => ({ lp_appoint_date: d, lp_set: set, lp_contents: c });
+  const list = [
+    L("2026-01-23", "송달", "피고인4 변호인  서고은 국선변호인선정결정/공소장부본 발송"),
+    L("2026-03-27", "송달", "피고인5 변호인  서고은 국선변호인선정결정/공판기일통지서 발송"),
+    L("2026-09-28", "송달", "피고인들의 변호인  박선정 공소장부본/국선변호인선정결정/공판기일통지서 발송"),
+  ];
+  const t = ourFilingTest(list);
+  const f = (d: string, c: string) => t(L(d, "서면", c));
+  assertEquals(f("2026-12-14", "피고인5 변호인  서OO 변론요지서 제출"), true);
+  assertEquals(f("2026-12-14", "피고인4 변호인  서OO 참고자료 제출"), true);
+  assertEquals(f("2026-01-10", "피고인4 변호인  서OO 의견서 제출"), false);       // 선정 전
+  assertEquals(f("2026-12-14", "피고인들의 변호인  박OO 속기록열람및복사신청 제출"), false); // 같은 자리 아님
+  assertEquals(f("2026-12-14", "피고인3 변호인  서OO 변론요지서 제출"), false);     // 남의 자리
+  assertEquals(f("2026-12-14", "피고인4 변호인  김OO 변론요지서 제출"), false);     // 다른 성
+  assertEquals(ourTitle("피고인5 변호인  서OO 변론요지서 제출"), "변론요지서 제출");
+  assertEquals(ourTitle("변호인  법무법인 정서 변호인선임계 제출"), "변호인선임계 제출");
 });
 
 Deno.test("최종 서면: 제목이 비슷한 파일만, 중요하지 않은 제출·뺀 줄은 비움", () => {
