@@ -45,7 +45,7 @@ const json = (b: unknown, status = 200) =>
   new Response(JSON.stringify(b), { status, headers: { ...CORS, "Content-Type": "application/json" } });
 
 import { rankEvents } from "./timeline_rank.ts";
-import { applyConfirms, computeDeadlines, deadlineEvents, DL_ACTS, isNotice, mergeRoles, ourDefendants, type OtherCase } from "./deadlines.ts";
+import { applyConfirms, computeDeadlines, courtStage, deadlineEvents, DL_ACTS, isNotice, mergeRoles, ourDefendants, type OtherCase } from "./deadlines.ts";
 import { findPick, normTitle } from "./title_match.ts";
 import { applyWitness } from "./witness.ts";
 import { fillHearingResults } from "./hearing_result.ts";
@@ -446,7 +446,20 @@ export function dropStage(x: any): any | null {
   const { cur_stage: _c, ...rest2 } = x;
   return rest2;
 }
-export async function inheritedInfo(env: Env, rel: number[], fetcher: typeof fetch = fetch): Promise<any | null> {
+// 이어받기는 같은 사건의 이전 단계에서만: 수사 사건(음수 번호) 또는 이 사건보다 낮은 심급.
+// 같은 방에 같은 심급의 다른 사건이 있으면 서로 다른 사건이라 이어받지 않는다
+// (2026-12-18 석원: 김태율 2026노3700·2026노337이 사건정보 하나로 묶여 보임)
+export function inheritFrom(myCode: string, rel: number[], codes: Map<number, string>): number[] {
+  const me = courtStage(myCode);
+  return rel.filter((n) => n < 0 || courtStage(codes.get(n) || "") < me);
+}
+export async function inheritedInfo(env: Env, rel0: number[], fetcher: typeof fetch = fetch, myCode?: string): Promise<any | null> {
+  let rel = rel0;
+  if (myCode !== undefined && rel.some((n) => n > 0)) {
+    const pos = rel.filter((n) => n > 0);
+    const rows = await rest(env, `case_all?select=l_num,l_code&l_num=in.(${pos.join(",")})`, {}, fetcher).catch(() => []) || [];
+    rel = inheritFrom(myCode, rel, new Map(rows.map((x: any) => [Number(x.l_num), nz(x.l_code)])));
+  }
   if (!rel.length) return null;
   const r = await rest(env, `case_info?select=*&l_num=in.(${rel.join(",")})&order=updated_at.desc&limit=1`, {}, fetcher).catch(() => []);
   const x = r?.[0];
@@ -978,7 +991,11 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
           noHist(env, [Number(c.l_num), ...rel], fetcher).then(async (h: NoHist[]) => withChatNos(h, await chatNoHist(env, chans, fetcher).catch(() => []))),
         ]);
       }
-      const saved = savedOwn ?? (fast ? dropStage(B.inherited) : await inheritedInfo(env, rel, fetcher));
+      const relCodes = new Map<number, string>((relCases || []).map((x: any) => [Number(x.l_num), nz(x.l_code)]));
+      const okRel = inheritFrom(nz(c.l_code), rel, relCodes);
+      const saved = savedOwn ?? (!okRel.length ? null
+        : fast && B.inherited && okRel.includes(Number(B.inherited.l_num)) ? dropStage(B.inherited)
+        : await inheritedInfo(env, okRel, fetcher));
       const end = new Date(Date.parse(today) + 28 * 864e5).toISOString().slice(0, 10);
       const myHearings = mine.filter((m: any) => isDate(m.next_date) && m.next_date.slice(0, 10) >= today && m.next_date.slice(0, 10) <= end)
         .map((m: any) => ({ c: m.l_code, d: m.next_date.slice(0, 10), tm: nz(m.next_time), t: nz(m.next_contents) || "기일", p: nz(m.court) }));
@@ -1264,7 +1281,7 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
       if (!prevRow) {
         const rr = await rest(env, `works_room_case?select=channel_id&l_num=eq.${lNum}`, {}, fetcher).catch(() => []) || [];
         const ch = [...new Set(rr.map((r: any) => nz(r.channel_id)).filter(Boolean))] as string[];
-        prevRow = await inheritedInfo(env, await relatedNums(env, lNum, ch, fetcher), fetcher);
+        prevRow = await inheritedInfo(env, await relatedNums(env, lNum, ch, fetcher), fetcher, nz(c.l_code));
       }
       const prev = prevRow || {};
       // 저장된 사건정보가 없으면 화면에 보이던 로웨어 처음 값이 기준 (2026-11-19 석원: 단계 칸만 고쳤는데 인적사항이 지워짐)
