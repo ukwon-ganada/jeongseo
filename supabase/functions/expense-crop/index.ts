@@ -136,5 +136,14 @@ Deno.serve(async (req) => {
     await up.body?.cancel();
     crops[c.id] = crop;   // 마감된 달이라 저장이 막혀도 이번 화면·ZIP 에는 씀
   }
+  // 못 찾은 건은 표시해 두어 화면을 열 때마다 다시 묻지 않게 (손으로 '영역 고치기'는 언제든 가능)
+  for (const c of claims) {
+    if (crops[c.id] || c.ocr?.crop_tried) continue;
+    const up = await fetch(SB + `/rest/v1/expense_claim?id=eq.${c.id}`, {
+      method: "PATCH", headers: { ...svc, "content-type": "application/json", Prefer: "return=minimal" },
+      body: JSON.stringify({ ocr: { ...(c.ocr || {}), crop_tried: true } }),
+    });
+    await up.body?.cancel();
+  }
   return json({ crops });
 });

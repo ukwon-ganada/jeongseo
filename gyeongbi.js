@@ -213,6 +213,7 @@
     if (!S.allPeriod) S.allPeriod = ym();
     render();
     syncBadge(S.claims.filter(function (x) { return x.status === '제출' || x.status === '정보부족'; }).length);
+    backfillCrops();
   }
 
   function byTab() {
@@ -384,11 +385,29 @@
       var r = await client().functions.invoke('expense-crop', { body: body });
       if (r.error) throw new Error('위치 찾기 실패');
       var crops = (r.data && r.data.crops) || {};
-      S.claims.forEach(function (c) { if (crops[c.id]) c.ocr = Object.assign({}, c.ocr || {}, { crop: crops[c.id] }); });
+      S.claims.forEach(function (c) {
+        if (crops[c.id]) c.ocr = Object.assign({}, c.ocr || {}, { crop: crops[c.id] });
+        else if ((c.expense_file || []).some(function (x) { return x.storage_path === path; })) c.ocr = Object.assign({}, c.ocr || {}, { crop_tried: true });
+      });
       return crops;
     })();
     _locating[path].catch(function () { delete _locating[path]; });
     return _locating[path];
+  }
+  // 예전에 올린 것도: 화면을 열면 아직 위치를 안 찾은 '여러 장 사진'을 뒤에서 하나씩 찾아 저장 (한 번 찾으면 다시 안 함)
+  var _backfilling = false;
+  async function backfillCrops() {
+    if (_backfilling) return;
+    var need = {};
+    S.claims.forEach(function (c) { var f = sharedFile(c); if (f && !cropOf(c) && !(c.ocr && c.ocr.crop_tried)) need[f.storage_path] = f; });
+    var paths = Object.keys(need); if (!paths.length) return;
+    _backfilling = true;
+    try {
+      for (var i = 0; i < paths.length; i++) {
+        try { await locate(need[paths[i]]); } catch (e) { /* 다음에 다시 */ }
+      }
+    } finally { _backfilling = false; }
+    if (S.tab === 'wait' || S.tab === 'all') { var side = document.getElementById('gb-side'); if (side && S.sel) { side.innerHTML = sideHtml(S.claims.find(function (c) { return c.id === S.sel; })); loadPreview(S.sel); } }
   }
   async function croppedBlob(c, f) {
     var cr = cropOf(c); if (!cr) return null;
@@ -432,7 +451,7 @@
     };
     setBar('한 ' + (isPdfF(f) ? 'PDF' : '사진') + '에 영수증 ' + n + '장 · ');
     try {
-      if (!cropOf(c)) {
+      if (!cropOf(c) && !(c.ocr && c.ocr.crop_tried)) {
         box.innerHTML = '<span class="gb-sub">이 건 영수증 위치 찾는 중… (처음 한 번만)</span>';
         await locate(f).catch(function () {});
         if (my !== _prevReq) return;
@@ -788,7 +807,7 @@
       var JSZip = await loadScript('https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js', 'JSZip');
       // 한 사진에 여러 장인데 아직 위치를 안 찾은 건이 있으면 먼저 찾기
       var need = {};
-      t.ok.forEach(function (c) { var f = sharedFile(c); if (f && !cropOf(c)) need[f.storage_path] = f; });
+      t.ok.forEach(function (c) { var f = sharedFile(c); if (f && !cropOf(c) && !(c.ocr && c.ocr.crop_tried)) need[f.storage_path] = f; });
       var np = Object.keys(need);
       for (var q = 0; q < np.length; q++) {
         btn.textContent = '영수증 위치 찾는 중… ' + (q + 1) + '/' + np.length;
