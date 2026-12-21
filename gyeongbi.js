@@ -27,7 +27,7 @@
   var KEEP_WARN = ['중복 의심', '메모 금액과 다름', '날짜 못 읽음', '자동 읽기 못함', '마감 후 접수'];
 
   var gb = null;          // 회계 계정 전용 Supabase 클라이언트
-  var S = { tab: 'wait', claims: [], people: {}, months: {}, sel: null, taxMode: 'month', taxPeriod: '', taxYear: '', allPeriod: '', picked: {}, busy: false };
+  var S = { tab: 'wait', claims: [], people: {}, months: {}, sel: null, taxMode: 'month', taxPeriod: '', taxYear: '', allPeriod: '', picked: {}, busy: false, share: {} };
 
   function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
   function won(n) { return n == null || n === '' ? '-' : Number(n).toLocaleString('ko-KR'); }
@@ -122,7 +122,14 @@
       '#gb-toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:#111;color:#fff;padding:10px 16px;border-radius:12px;font-size:13px;opacity:0;pointer-events:none;transition:opacity .2s;z-index:9100;}',
       '#gb-toast.show{opacity:1;}',
       '#gb-zoom{position:fixed;inset:0;z-index:9200;background:rgba(0,0,0,.82);display:none;align-items:center;justify-content:center;cursor:zoom-out;}',
-      '#gb-zoom.show{display:flex;}#gb-zoom img{max-width:94vw;max-height:94vh;}',
+      '#gb-zoom.show{display:flex;}#gb-zoom img,#gb-zoom canvas{max-width:94vw;max-height:94vh;}',
+      '.gb-cropbar{line-height:1.6;}.gb-cropbar a{color:#16263f;font-weight:600;margin-left:6px;}',
+      '#gb-crop{position:fixed;inset:0;z-index:9300;background:rgba(17,17,17,.9);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:16px;}',
+      '#gb-crop .gb-cw{position:relative;touch-action:none;user-select:none;cursor:crosshair;}',
+      '#gb-crop canvas{display:block;max-width:92vw;max-height:78vh;}',
+      '#gb-crop .gb-cr{position:absolute;border:2px solid #ffd24a;box-shadow:0 0 0 9999px rgba(0,0,0,.45);pointer-events:none;}',
+      '#gb-crop .gb-ct{color:#fff;font-size:13.5px;text-align:center;}',
+      '#gb-crop .gb-cb{display:flex;gap:8px;}#gb-crop .gb-btn{height:40px;padding:0 18px;}',
       '@media (max-width:900px){.gb-head{padding:12px 14px;gap:10px;}.gb-who{display:none;}.gb-body{flex-direction:column;padding:12px;}',
       '.gb-main{flex:none;max-height:60vh;}.gb-side{flex:none;}.gb-x{margin-left:auto;}.gb-nav{order:3;width:100%;}.gb-row{grid-template-columns:1fr 1fr 84px;}.gb-row>:nth-child(3),.gb-row>:nth-child(5){display:none;}',
       '.gb-tax{grid-template-columns:1fr;}.gb-months{grid-template-columns:repeat(4,minmax(0,1fr));}}'
@@ -198,6 +205,7 @@
     ]);
     if (q[0].error) { document.getElementById('gb-body').innerHTML = '<div class="gb-empty">불러오지 못했어요: ' + esc(q[0].error.message) + '</div>'; return; }
     S.claims = q[0].data || [];
+    countShare();
     S.people = {}; (q[1].data || []).forEach(function (p) { S.people[p.works_user_id] = p; });
     S.months = {}; (q[2].data || []).forEach(function (m) { S.months[m.period] = m; });
     if (!S.taxPeriod) S.taxPeriod = prevYm(ym(), 1);
@@ -205,6 +213,7 @@
     if (!S.allPeriod) S.allPeriod = ym();
     render();
     syncBadge(S.claims.filter(function (x) { return x.status === '제출' || x.status === '정보부족'; }).length);
+    backfillCrops();
   }
 
   function byTab() {
@@ -268,6 +277,7 @@
     return '<div class="gb-ttl" style="padding:0"><span>' + esc(nameOf(cKey(c))) + (c.spender ? ' (올린 사람 ' + esc(nameOf(c.works_user_id)) + ')' : '') + ' · ' + esc(c.memo || c.merchant || '영수증') + '</span>' +
       '<span class="gb-sub">' + esc(new Date(c.created_at).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })) + ' 접수</span></div>' +
       '<div class="gb-prev" id="gb-prev"><span class="gb-sub">' + ((c.expense_file || []).length ? '불러오는 중…' : '증빙 파일 없음') + '</span></div>' +
+      '<div class="gb-sub gb-cropbar" id="gb-cropbar" hidden></div>' +
       ((c.expense_file || []).length > 1 ? '<div class="gb-sub" id="gb-files"></div>' : '') +
       '<form class="gb-form" id="gb-form">' +
       '<label>날짜</label><input type="date" name="spent_on" value="' + esc(c.spent_on || '') + '">' +
@@ -290,13 +300,128 @@
         '<div class="gb-note">반려하면 사유가 웍스로 ' + esc(nameOf(c.works_user_id)) + ' 님에게 전달됩니다' + (c.status === '승인' ? ' · 승인 취소는 반려로' : '') + '</div>');
   }
 
+  /* ── 한 사진에 영수증 여러 장: 건마다 자기 영수증만 잘라 보기 ──
+     원본은 그대로 두고, ocr.crop = { page, box:[x1,y1,x2,y2](0~1000), by:'auto'|'manual' } 로 자를 곳만 기억.
+     위치는 expense-crop 함수(AI)가 처음 한 번 찾아 저장하고, 틀리면 '영역 고치기'로 손으로 고친다. */
+  var PDFJS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+  var _src = {}, _srcKeys = [], _docs = {}, _locating = {};
+  function byFid(a, b) { return a.id - b.id; }
+  function isImgF(f) { return /^image\/(jpeg|png|gif|webp)/.test(f.content_type || ''); }
+  function isPdfF(f) { return f.content_type === 'application/pdf'; }
+  function countShare() {
+    S.share = {};
+    S.claims.forEach(function (c) { (c.expense_file || []).forEach(function (f) { S.share[f.storage_path] = (S.share[f.storage_path] || 0) + 1; }); });
+  }
+  // 이 건의 파일 가운데 다른 건과 같이 쓰는(=여러 장 찍힌) 사진·PDF
+  function sharedFile(c) {
+    var fs = (c.expense_file || []).slice().sort(byFid);
+    for (var i = 0; i < fs.length; i++) if ((isImgF(fs[i]) || isPdfF(fs[i])) && (S.share[fs[i].storage_path] || 0) > 1) return fs[i];
+    return null;
+  }
+  function cropOf(c) { var o = c.ocr && c.ocr.crop; return o && Array.isArray(o.box) && o.box.length === 4 ? o : null; }
+  async function signed(path) {
+    var r = await client().storage.from(BUCKET).createSignedUrl(path, 600);
+    if (r.error || !r.data) throw new Error('파일 주소를 못 받았어요');
+    return r.data.signedUrl;
+  }
+  // 원본(사진 또는 PDF 한 쪽)을 화면에 보이는 방향 그대로 캔버스로
+  function srcCanvas(f, page) {
+    page = page || 1;
+    var key = f.storage_path + '#' + (isPdfF(f) ? page : 1);
+    if (_src[key]) return _src[key];
+    _srcKeys.push(key); if (_srcKeys.length > 24) delete _src[_srcKeys.shift()];
+    _src[key] = (async function () {
+      var cv = document.createElement('canvas'), ctx;
+      if (isPdfF(f)) {
+        var lib = await loadScript(PDFJS, 'pdfjsLib');
+        lib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+        if (!_docs[f.storage_path]) _docs[f.storage_path] = signed(f.storage_path).then(function (u) { return fetch(u); }).then(function (r) { return r.arrayBuffer(); })
+          .then(function (b) { return lib.getDocument({ data: b }).promise; });
+        var doc = await _docs[f.storage_path];
+        var pg = await doc.getPage(Math.min(Math.max(1, page), doc.numPages));
+        var v1 = pg.getViewport({ scale: 1 }), vp = pg.getViewport({ scale: Math.min(3, 1800 / v1.width) });
+        cv.width = Math.round(vp.width); cv.height = Math.round(vp.height);
+        ctx = cv.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+        await pg.render({ canvasContext: ctx, viewport: vp }).promise;
+        cv._pages = doc.numPages;
+      } else {
+        var blob = await (await fetch(await signed(f.storage_path))).blob();
+        var url = URL.createObjectURL(blob), img = new Image();
+        await new Promise(function (res, rej) { img.onload = res; img.onerror = function () { rej(new Error('사진을 못 열었어요')); }; img.src = url; });
+        var k = Math.min(1, 2400 / Math.max(img.naturalWidth, img.naturalHeight));
+        cv.width = Math.round(img.naturalWidth * k); cv.height = Math.round(img.naturalHeight * k);
+        ctx = cv.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+        ctx.drawImage(img, 0, 0, cv.width, cv.height);
+        URL.revokeObjectURL(url); cv._pages = 1;
+      }
+      return cv;
+    })();
+    _src[key].catch(function () { delete _src[key]; });
+    return _src[key];
+  }
+  function cropCanvas(src, box, pad) {
+    pad = pad == null ? 12 : pad;
+    var W = src.width, H = src.height;
+    var x1 = Math.max(0, (box[0] - pad) / 1000 * W), y1 = Math.max(0, (box[1] - pad) / 1000 * H);
+    var x2 = Math.min(W, (box[2] + pad) / 1000 * W), y2 = Math.min(H, (box[3] + pad) / 1000 * H);
+    var cv = document.createElement('canvas'); cv.width = Math.max(1, Math.round(x2 - x1)); cv.height = Math.max(1, Math.round(y2 - y1));
+    var ctx = cv.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.drawImage(src, x1, y1, x2 - x1, y2 - y1, 0, 0, cv.width, cv.height);
+    return cv;
+  }
+  function toJpegBlob(cv, q) { return new Promise(function (res) { cv.toBlob(function (b) { res(b); }, 'image/jpeg', q || 0.9); }); }
+  // AI로 이 파일 속 영수증 위치 찾기 (파일당 한 번, 결과는 DB에 저장됨)
+  function locate(f) {
+    var path = f.storage_path;
+    if (_locating[path]) return _locating[path];
+    _locating[path] = (async function () {
+      var body = { path: path };
+      if (!isPdfF(f)) {
+        var src = await srcCanvas(f, 1), k = Math.min(1, 1600 / Math.max(src.width, src.height));
+        var sm = document.createElement('canvas'); sm.width = Math.round(src.width * k); sm.height = Math.round(src.height * k);
+        sm.getContext('2d').drawImage(src, 0, 0, sm.width, sm.height);
+        body.image = sm.toDataURL('image/jpeg', 0.85).split(',')[1];
+      }
+      var r = await client().functions.invoke('expense-crop', { body: body });
+      if (r.error) throw new Error('위치 찾기 실패');
+      var crops = (r.data && r.data.crops) || {};
+      S.claims.forEach(function (c) {
+        if (crops[c.id]) c.ocr = Object.assign({}, c.ocr || {}, { crop: crops[c.id] });
+        else if ((c.expense_file || []).some(function (x) { return x.storage_path === path; })) c.ocr = Object.assign({}, c.ocr || {}, { crop_tried: true });
+      });
+      return crops;
+    })();
+    _locating[path].catch(function () { delete _locating[path]; });
+    return _locating[path];
+  }
+  // 예전에 올린 것도: 화면을 열면 아직 위치를 안 찾은 '여러 장 사진'을 뒤에서 하나씩 찾아 저장 (한 번 찾으면 다시 안 함)
+  var _backfilling = false;
+  async function backfillCrops() {
+    if (_backfilling) return;
+    var need = {};
+    S.claims.forEach(function (c) { var f = sharedFile(c); if (f && !cropOf(c) && !(c.ocr && c.ocr.crop_tried)) need[f.storage_path] = f; });
+    var paths = Object.keys(need); if (!paths.length) return;
+    _backfilling = true;
+    try {
+      for (var i = 0; i < paths.length; i++) {
+        try { await locate(need[paths[i]]); } catch (e) { /* 다음에 다시 */ }
+      }
+    } finally { _backfilling = false; }
+    if (S.tab === 'wait' || S.tab === 'all') { var side = document.getElementById('gb-side'); if (side && S.sel) { side.innerHTML = sideHtml(S.claims.find(function (c) { return c.id === S.sel; })); loadPreview(S.sel); } }
+  }
+  async function croppedBlob(c, f) {
+    var cr = cropOf(c); if (!cr) return null;
+    return toJpegBlob(cropCanvas(await srcCanvas(f, cr.page), cr.box));
+  }
+
   var _prevReq = 0;
   async function loadPreview(id) {
     var c = S.claims.find(function (x) { return x.id === id; });
     var box = document.getElementById('gb-prev');
     if (!c || !box || !(c.expense_file || []).length) return;
     var my = ++_prevReq;
-    var files = c.expense_file.slice().sort(function (a, b) { return a.id - b.id; });
+    var files = c.expense_file.slice().sort(byFid);
+    var shared = sharedFile(c);
     var r = await client().storage.from(BUCKET).createSignedUrls(files.map(function (f) { return f.storage_path; }), 300);
     if (my !== _prevReq) return;
     if (r.error || !r.data) { box.innerHTML = '<span class="gb-sub">미리보기를 못 불러왔어요</span>'; return; }
@@ -304,6 +429,7 @@
     var show = function (i) {
       var f = files[i], u = urls[i];
       if (!u) { box.innerHTML = '<span class="gb-sub">파일 없음</span>'; return; }
+      if (shared && f.id === shared.id) return showCropped(c, f, my);
       if (/^image\/(jpeg|png|gif|webp)/.test(f.content_type || '')) box.innerHTML = '<img src="' + esc(u) + '" alt="영수증" data-act="zoom">';
       else if (f.content_type === 'application/pdf') box.innerHTML = '<iframe src="' + esc(u) + '" title="영수증 PDF"></iframe>';
       else box.innerHTML = '<a class="gb-btn" style="display:flex;align-items:center;padding:0 16px;text-decoration:none" href="' + esc(u) + '" target="_blank" rel="noopener">' + esc(f.file_name || '파일') + ' 열기</a>';
@@ -314,6 +440,88 @@
       fl.innerHTML = '증빙 ' + files.length + '장: ' + files.map(function (f, i) { return '<a href="#" data-act="file" data-i="' + i + '">' + (i + 1) + '</a>'; }).join(' · ');
       fl._show = show;
     }
+  }
+  async function showCropped(c, f, my) {
+    var box = document.getElementById('gb-prev'), bar = document.getElementById('gb-cropbar');
+    var n = S.share[f.storage_path] || 0;
+    var setBar = function (msg) {
+      if (!bar || my !== _prevReq) return;
+      bar.hidden = false;
+      bar.innerHTML = msg + '<a href="#" data-act="orig" data-id="' + c.id + '">원본 보기</a><a href="#" data-act="recrop" data-id="' + c.id + '">영역 고치기</a>';
+    };
+    setBar('한 ' + (isPdfF(f) ? 'PDF' : '사진') + '에 영수증 ' + n + '장 · ');
+    try {
+      if (!cropOf(c) && !(c.ocr && c.ocr.crop_tried)) {
+        box.innerHTML = '<span class="gb-sub">이 건 영수증 위치 찾는 중… (처음 한 번만)</span>';
+        await locate(f).catch(function () {});
+        if (my !== _prevReq) return;
+      }
+      var cr = cropOf(c);
+      if (!cr) {
+        var full = await srcCanvas(f, 1); if (my !== _prevReq) return;
+        box.innerHTML = '<img src="' + full.toDataURL('image/jpeg', 0.85) + '" alt="원본" data-act="zoom">';
+        setBar('⚠ 이 건 영수증 위치를 못 찾았어요 · \'영역 고치기\'로 직접 잘라 주세요 · ');
+        return;
+      }
+      var src = await srcCanvas(f, cr.page); if (my !== _prevReq) return;
+      box.innerHTML = '<img src="' + cropCanvas(src, cr.box).toDataURL('image/jpeg', 0.9) + '" alt="이 건 영수증" data-act="zoom">';
+      setBar('한 ' + (isPdfF(f) ? 'PDF' : '사진') + '에 영수증 ' + n + '장 · 이 건 부분만 잘라 보여줘요' + (cr.by === 'manual' ? ' (직접 자름)' : '') + (isPdfF(f) && src._pages > 1 ? ' · ' + cr.page + '쪽' : '') + ' · ');
+    } catch (e) {
+      if (my === _prevReq) box.innerHTML = '<span class="gb-sub">미리보기를 못 불러왔어요</span>';
+    }
+  }
+  async function showOriginal(id) {
+    var c = S.claims.find(function (x) { return x.id === id; }), f = c && sharedFile(c); if (!f) return;
+    var cr = cropOf(c), src = await srcCanvas(f, cr ? cr.page : 1);
+    var z = document.getElementById('gb-zoom'); z.innerHTML = ''; var im = new Image(); im.src = src.toDataURL('image/jpeg', 0.9); z.appendChild(im); z.classList.add('show');
+  }
+
+  // 손으로 자르기: 원본 위에 끌어서 네모를 그리고 저장
+  async function openCropper(id) {
+    var c = S.claims.find(function (x) { return x.id === id; }), f = c && sharedFile(c); if (!f) return;
+    var cr = cropOf(c), page = cr ? cr.page : 1, box = cr ? cr.box.slice() : null;
+    var ov = document.createElement('div'); ov.id = 'gb-crop';
+    ov.innerHTML = '<div class="gb-ct">이 건(' + esc(md(c.spent_on)) + ' · ' + esc(c.merchant || '') + ' · ' + won(c.amount) + '원) 영수증을 손가락이나 마우스로 끌어 네모로 감싸 주세요</div>' +
+      '<div class="gb-cw"><canvas></canvas><div class="gb-cr" hidden></div></div>' +
+      '<div class="gb-cb"><button class="gb-btn" data-c="prev" hidden>◀ 앞 쪽</button><span class="gb-ct" data-c="pg"></span><button class="gb-btn" data-c="next" hidden>다음 쪽 ▶</button>' +
+      '<button class="gb-btn" data-c="cancel">취소</button><button class="gb-btn pri" data-c="save">이 영역으로 저장</button></div>';
+    document.getElementById(ROOT).appendChild(ov);
+    var cv = ov.querySelector('canvas'), rect = ov.querySelector('.gb-cr'), src = null;
+    function draw() {
+      if (!box) { rect.hidden = true; return; }
+      var w = cv.clientWidth, h = cv.clientHeight; rect.hidden = false;
+      rect.style.left = box[0] / 1000 * w + 'px'; rect.style.top = box[1] / 1000 * h + 'px';
+      rect.style.width = (box[2] - box[0]) / 1000 * w + 'px'; rect.style.height = (box[3] - box[1]) / 1000 * h + 'px';
+    }
+    async function loadPage() {
+      src = await srcCanvas(f, page);
+      cv.width = src.width; cv.height = src.height; cv.getContext('2d').drawImage(src, 0, 0);
+      var many = src._pages > 1;
+      ov.querySelector('[data-c=prev]').hidden = !many; ov.querySelector('[data-c=next]').hidden = !many;
+      ov.querySelector('[data-c=pg]').textContent = many ? page + ' / ' + src._pages + '쪽' : '';
+      requestAnimationFrame(draw);
+    }
+    var start = null;
+    function pos(e) { var r = cv.getBoundingClientRect(); return [Math.max(0, Math.min(1000, (e.clientX - r.left) / r.width * 1000)), Math.max(0, Math.min(1000, (e.clientY - r.top) / r.height * 1000))]; }
+    cv.addEventListener('pointerdown', function (e) { cv.setPointerCapture(e.pointerId); start = pos(e); box = [start[0], start[1], start[0], start[1]]; draw(); });
+    cv.addEventListener('pointermove', function (e) { if (!start) return; var p = pos(e); box = [Math.min(start[0], p[0]), Math.min(start[1], p[1]), Math.max(start[0], p[0]), Math.max(start[1], p[1])]; draw(); });
+    cv.addEventListener('pointerup', function () { start = null; });
+    ov.addEventListener('click', async function (e) {
+      var b = e.target.closest('[data-c]'); if (!b) return;
+      var a = b.getAttribute('data-c');
+      if (a === 'cancel') return ov.remove();
+      if (a === 'prev' && page > 1) { page--; box = null; return loadPage(); }
+      if (a === 'next' && src && page < src._pages) { page++; box = null; return loadPage(); }
+      if (a === 'save') {
+        if (!box || box[2] - box[0] < 20 || box[3] - box[1] < 20) { toast('영수증을 네모로 감싸 주세요'); return; }
+        var crop = { page: page, box: box.map(Math.round), by: 'manual' };
+        var n = await update(id, { ocr: Object.assign({}, c.ocr || {}, { crop: crop }) }, '영역 자르기');
+        if (!n) return;
+        ov.remove(); toast('이 영역으로 저장했어요'); render();
+      }
+    });
+    window.addEventListener('resize', draw);
+    try { await loadPage(); } catch (e) { toast('원본을 못 열었어요'); ov.remove(); }
   }
 
   function formVals() {
@@ -442,10 +650,10 @@
       '<button class="gb-dl" data-act="download" id="gb-dl"' + (t.ok.length ? '' : ' disabled') + '>⬇ ' + esc(zipName()) + ' 내려받기</button>' +
       '<div class="gb-note">내려받은 파일을 그대로 세무대리인께 보내시면 됩니다' + (ex ? ' · 마지막 내려받기 ' + esc(new Date(ex).toLocaleDateString('ko-KR')) : '') + '</div>' + lockBtn + '</section>' +
       '<section class="gb-card"><b style="font-size:15px">ZIP 안에 들어가는 것</b>' +
-      '<div class="gb-li"><div><b>경비자료 엑셀</b><br><span>경비 명세 · 계정과목별 합계 · 사람별 정산 합계 (시트 3개)</span></div></div>' +
-      '<div class="gb-li"><div><b>증빙/</b><br><span>2026-11_001_김OO_복리후생비_12000.jpg 처럼 엑셀 번호와 같은 이름</span></div></div>' +
-      '<div class="gb-li"><div><b>확인 필요 표시</b><br><span>3만원 초과 간이영수증, 개인 결제 접대비, 경조사비 20만원 초과 등은 엑셀 \'확인 필요\' 칸에 표시</span></div></div>' +
-      '<div class="gb-note" style="text-align:left">연 단위를 고르면 월별 시트 12개와 1년 계정과목·사람별 합계, 월별 증빙 폴더가 한 파일로 묶입니다. 개인카드 결제분은 부가세 신고 때 \'신용카드매출전표등 수령명세서\'에 쓰이니 사업자번호를 채워 두면 좋아요.</div></section></div>';
+      '<div class="gb-li"><div><b>경비자료 엑셀</b><br><span>요약(계정과목·증빙 종류별 합계) · 경비 명세 — 세무대리인이 장부에 쓰는 항목만 담고, 직원 이름·승인 상태·이체 정보는 뺐어요</span></div></div>' +
+      '<div class="gb-li"><div><b>증빙/</b><br><span>2026-11_001_복리후생비_상호_12000.jpg 처럼 엑셀 번호와 같은 이름. 한 사진에 영수증이 여러 장이면 건마다 그 영수증만 잘라서 넣어요</span></div></div>' +
+      '<div class="gb-li"><div><b>비고</b><br><span>3만원 초과 간이영수증, 개인 결제 접대비, 경조사비 20만원 초과처럼 세무상 확인이 필요한 건은 엑셀 \'비고\' 칸에 빨간 글씨로 표시</span></div></div>' +
+      '<div class="gb-note" style="text-align:left">연 단위를 고르면 연간 요약(월별 합계 포함)과 월별 명세 시트, 월별 증빙 폴더가 한 파일로 묶입니다. 개인카드 결제분은 부가세 신고 때 \'신용카드매출전표등 수령명세서\'에 쓰이니 사업자번호를 채워 두면 좋아요.</div></section></div>';
   }
 
   function loadScript(src, globalName) {
@@ -459,49 +667,134 @@
   function safe(s) { return String(s || '').replace(/[\\/:*?"<>|\s]+/g, '').slice(0, 20) || '미상'; }
   function extOf(f) { var m = String(f.storage_path || f.file_name || '').match(/\.([a-z0-9]{1,6})$/i); return m ? m[1].toLowerCase() : 'bin'; }
 
-  function detailRows(list, period) {
+  /* ── 세무대리인용 엑셀 (ExcelJS로 서식까지) ──
+     세무대리인이 장부에 옮기는 데 필요한 것만: 거래일·계정과목·거래처·사업자번호·증빙·결제수단·공급가액·부가세·합계·적요.
+     직원 이름·직원/변호사 구분·승인 상태·환급·이체일은 넣지 않는다(내부 정산용). */
+  var NAVY = 'FF16263F', LINE = 'FFDCD9D2', ZEBRA = 'FFF7F6F3', TOTAL = 'FFE8EDF5', FONT = '맑은 고딕';
+  var C_DETAIL = [
+    { h: '번호', k: 'no', w: 13, a: 'center' }, { h: '거래일', k: 'date', w: 12, t: 'date' }, { h: '계정과목', k: 'acc', w: 15, a: 'center' },
+    { h: '거래처', k: 'merchant', w: 24 }, { h: '사업자번호', k: 'biz', w: 14, a: 'center' }, { h: '증빙', k: 'ev', w: 15, a: 'center' },
+    { h: '결제수단', k: 'pay', w: 11, a: 'center' }, { h: '공급가액', k: 'supply', w: 13, t: 'num', sum: 1 }, { h: '부가세', k: 'vat', w: 11, t: 'num', sum: 1 },
+    { h: '합계금액', k: 'amt', w: 14, t: 'num', sum: 1, bold: 1 }, { h: '적요', k: 'desc', w: 30, wrap: 1 }, { h: '비고', k: 'note', w: 22, wrap: 1, warn: 1 },
+    { h: '증빙 파일 (누르면 열림)', k: 'file', w: 34, link: 1 }
+  ];
+  var C_ACC = [{ h: '계정과목', k: 'k', w: 16 }, { h: '건수', k: 'n', t: 'num', sum: 1 }, { h: '합계금액', k: 'amt', t: 'num', sum: 1, bold: 1 }, { h: '부가세', k: 'vat', t: 'num', sum: 1 },
+    { h: '법인카드', k: '법인카드', t: 'num', sum: 1 }, { h: '법인현금', k: '법인현금', t: 'num', sum: 1 }, { h: '개인카드', k: '개인카드', t: 'num', sum: 1 }, { h: '개인현금', k: '개인현금', t: 'num', sum: 1 }];
+  var C_EV = [{ h: '증빙 종류', k: 'k' }, { h: '건수', k: 'n', t: 'num', sum: 1 }, { h: '합계금액', k: 'amt', t: 'num', sum: 1, bold: 1 }, { h: '부가세', k: 'vat', t: 'num', sum: 1 }];
+  var C_MON = [{ h: '월', k: 'k' }, { h: '건수', k: 'n', t: 'num', sum: 1 }, { h: '합계금액', k: 'amt', t: 'num', sum: 1, bold: 1 }, { h: '부가세', k: 'vat', t: 'num', sum: 1 }];
+
+  function ymLabel(p) { return p.slice(0, 4) + '년 ' + (+p.slice(5, 7)) + '월'; }
+  function fileNames(c, no) {
+    var sf = sharedFile(c), cut = sf && cropOf(c) ? sf.id : null;
+    var files = (c.expense_file || []).slice().sort(byFid);
+    return files.map(function (f, k) {
+      return { f: f, crop: f.id === cut, name: no + '_' + safe(c.account) + '_' + safe(c.merchant) + '_' + (c.amount || 0) + (k ? '_' + (k + 1) : '') + '.' + (f.id === cut ? 'jpg' : extOf(f)) };
+    });
+  }
+  function detailRows(list, period, folder) {
     return list.map(function (c, i) {
-      var no = period + '_' + String(i + 1).padStart(3, '0');
-      var files = (c.expense_file || []).slice().sort(function (a, b) { return a.id - b.id; });
-      c._no = no;
-      c._names = files.map(function (f, k) { return no + '_' + safe(nameOf(cKey(c))) + '_' + safe(c.account) + '_' + (c.amount || 0) + (k ? '_' + (k + 1) : '') + '.' + extOf(f); });
+      var no = period + '_' + String(i + 1).padStart(3, '0'), amt = Number(c.amount || 0), vat = c.vat ? Number(c.vat) : 0;
+      c._files = fileNames(c, no);
       return {
-        '번호': no, '결제일': c.spent_on, '이름': nameOf(cKey(c)), '구분': kindOf(cKey(c)), '계정과목': c.account, '상호': c.merchant || '',
-        '사업자번호': c.biz_no || '', '증빙': c.evidence_type || '', '결제수단': c.pay_method || '', '금액': Number(c.amount || 0), '부가세': c.vat ? Number(c.vat) : '',
-        '환급': c.reimburse ? '환급' : '', '상태': c.status, '이체일': c.paid_at ? c.paid_at.slice(0, 10) : '', '사건번호': c.case_no || '', '메모': c.memo || '',
-        '확인 필요': (c.warnings || []).join(', '), '증빙 파일': c._names.join(', ')
+        no: no, date: c.spent_on, acc: c.account || '', merchant: c.merchant || '', biz: c.biz_no || '', ev: c.evidence_type || '', pay: c.pay_method || '',
+        supply: vat ? amt - vat : null, vat: vat || null, amt: amt, desc: c.memo || (c.ocr && c.ocr.items) || '',
+        note: taxWarnings(c).join(', '), file: c._files.map(function (x) { return { text: x.name, link: folder + x.name }; })
       };
     });
   }
-  function accountRows(list) {
+  function groupRows(list, keyFn, order) {
     var by = {};
     list.forEach(function (c) {
-      var k = c.account || '기타', o = by[k] = by[k] || { '계정과목': k, '건수': 0, '합계': 0, '법인카드': 0, '법인현금': 0, '개인 결제(환급)': 0, '확인 필요 건수': 0 };
-      o['건수']++; o['합계'] += Number(c.amount || 0);
-      if (isCorp(c.pay_method)) o[c.pay_method] += Number(c.amount || 0); else o['개인 결제(환급)'] += Number(c.amount || 0);
-      if ((c.warnings || []).length) o['확인 필요 건수']++;
+      var k = keyFn(c), o = by[k] = by[k] || { k: k, n: 0, amt: 0, vat: 0, '법인카드': 0, '법인현금': 0, '개인카드': 0, '개인현금': 0 };
+      var a = Number(c.amount || 0); o.n++; o.amt += a; o.vat += Number(c.vat || 0);
+      if (o[c.pay_method] != null) o[c.pay_method] += a;
     });
-    var rows = ACCOUNTS.filter(function (a) { return by[a]; }).map(function (a) { return by[a]; });
-    rows.push({ '계정과목': '합계', '건수': list.length, '합계': sum(list), '법인카드': sum(list.filter(function (c) { return c.pay_method === '법인카드'; })), '법인현금': sum(list.filter(function (c) { return c.pay_method === '법인현금'; })), '개인 결제(환급)': sum(list.filter(function (c) { return !isCorp(c.pay_method); })), '확인 필요 건수': list.filter(function (c) { return (c.warnings || []).length; }).length });
-    return rows;
+    var keys = Object.keys(by);
+    if (order) keys.sort(function (a, b) { var i = order.indexOf(a), j = order.indexOf(b); return (i < 0 ? 99 : i) - (j < 0 ? 99 : j) || a.localeCompare(b, 'ko'); });
+    else keys.sort();
+    return keys.map(function (k) { return by[k]; });
   }
-  function personRows(list) {
-    var by = {};
-    list.forEach(function (c) {
-      var o = by[cKey(c)] = by[cKey(c)] || { '이름': nameOf(cKey(c)), '구분': kindOf(cKey(c)), '건수': 0, '합계': 0, '환급액': 0, '이체완료액': 0, '법인 결제': 0 };
-      var a = Number(c.amount || 0); o['건수']++; o['합계'] += a;
-      if (c.reimburse) { o['환급액'] += a; if (c.status === '이체완료') o['이체완료액'] += a; } else o['법인 결제'] += a;
+
+  function newSheet(wb, name, widths) {
+    var ws = wb.addWorksheet(name, {
+      views: [{ showGridLines: false }],
+      pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, horizontalCentered: true,
+        margins: { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.2, footer: 0.25 } },
+      headerFooter: { oddFooter: '&L&8법무법인 정서&C&8&P / &N&R&8&A' },
+      properties: { tabColor: { argb: NAVY }, defaultRowHeight: 18 }
     });
-    return Object.keys(by).map(function (k) { return by[k]; }).sort(function (a, b) { return a['이름'].localeCompare(b['이름'], 'ko'); });
-  }
-  function sheet(XLSX, rows, header) {
-    var ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{}], { header: header });
-    ws['!cols'] = header.map(function (h) { return { wch: /메모|증빙 파일|확인 필요/.test(h) ? 36 : /상호/.test(h) ? 18 : 12 }; });
+    ws.columns = widths.map(function (w) { return { width: w }; });
     return ws;
   }
-  var H_DETAIL = ['번호', '결제일', '이름', '구분', '계정과목', '상호', '사업자번호', '증빙', '결제수단', '금액', '부가세', '환급', '상태', '이체일', '사건번호', '메모', '확인 필요', '증빙 파일'];
-  var H_ACC = ['계정과목', '건수', '합계', '법인카드', '법인현금', '개인 결제(환급)', '확인 필요 건수'];
-  var H_PER = ['이름', '구분', '건수', '합계', '환급액', '이체완료액', '법인 결제'];
+  function titleRows(ws, n, title, sub) {
+    ws.mergeCells(1, 1, 1, n); ws.mergeCells(2, 1, 2, n);
+    var t = ws.getCell(1, 1); t.value = title; t.font = { name: FONT, size: 16, bold: true, color: { argb: NAVY } }; t.alignment = { vertical: 'middle' };
+    var s = ws.getCell(2, 1); s.value = sub; s.font = { name: FONT, size: 9.5, color: { argb: 'FF6B6860' } }; s.alignment = { vertical: 'top' };
+    ws.getRow(1).height = 30; ws.getRow(2).height = 20; ws.getRow(3).height = 6;
+  }
+  // 표 하나: 머리행(남색) · 줄무늬 · 천 단위 쉼표 · SUM 수식 합계행. 다음에 쓸 행 번호를 돌려줌
+  function table(ws, r0, cols, rows, opt) {
+    opt = opt || {};
+    var border = { style: 'thin', color: { argb: LINE } }, all = { top: border, left: border, bottom: border, right: border };
+    if (opt.caption) { var cc = ws.getCell(r0, 1); cc.value = opt.caption; cc.font = { name: FONT, size: 11.5, bold: true, color: { argb: NAVY } }; ws.getRow(r0).height = 22; r0++; }
+    var hr = ws.getRow(r0); hr.height = 26;
+    cols.forEach(function (c, i) {
+      var cell = hr.getCell(i + 1); cell.value = c.h;
+      cell.font = { name: FONT, size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: NAVY } };
+      cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+      cell.border = { top: { style: 'thin', color: { argb: NAVY } }, bottom: { style: 'thin', color: { argb: NAVY } }, left: { style: 'thin', color: { argb: 'FF3A4A63' } }, right: { style: 'thin', color: { argb: 'FF3A4A63' } } };
+    });
+    var first = r0 + 1;
+    if (!rows.length) {
+      ws.mergeCells(first, 1, first, cols.length);
+      var e = ws.getCell(first, 1); e.value = '내역 없음'; e.font = { name: FONT, size: 10, color: { argb: 'FF8A877F' } }; e.alignment = { horizontal: 'center' };
+      return first + 2;
+    }
+    rows.forEach(function (row, j) {
+      var xr = ws.getRow(first + j); if (!opt.tall) xr.height = 19;   // 명세는 줄바꿈 칸에 맞춰 엑셀이 높이를 정함
+      cols.forEach(function (c, i) {
+        var cell = xr.getCell(i + 1), v = row[c.k];
+        if (c.t === 'date' && v) { var d = String(v).split('-'); cell.value = new Date(Date.UTC(+d[0], +d[1] - 1, +d[2])); cell.numFmt = 'yyyy-mm-dd'; }
+        else if (c.link && v && v.length) { cell.value = { text: v.map(function (x) { return x.text; }).join('\n'), hyperlink: v[0].link }; cell.font = { name: FONT, size: 9.5, color: { argb: 'FF1A4EA2' }, underline: true }; }
+        else cell.value = v == null || c.link ? '' : v;
+        if (c.t === 'num') cell.numFmt = '#,##0;-#,##0;"-"';
+        if (!c.link) cell.font = { name: FONT, size: 10, bold: !!c.bold, color: { argb: c.warn && v ? 'FFA02A1E' : 'FF1F1F1F' } };
+        cell.alignment = { vertical: 'middle', horizontal: c.t === 'num' ? 'right' : c.t === 'date' ? 'center' : (c.a || 'left'), wrapText: !!(c.wrap || c.link), indent: c.t || c.a ? 0 : 1 };
+        cell.border = all;
+        if (j % 2) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: ZEBRA } };
+      });
+    });
+    var last = first + rows.length - 1, tr = ws.getRow(last + 1); tr.height = 24;
+    cols.forEach(function (c, i) {
+      var cell = tr.getCell(i + 1), col = ws.getColumn(i + 1).letter;
+      if (i === 0) cell.value = '합계';
+      else if (c.sum) cell.value = { formula: 'SUM(' + col + first + ':' + col + last + ')', result: rows.reduce(function (a, r) { return a + Number(r[c.k] || 0); }, 0) };
+      if (c.sum) cell.numFmt = '#,##0;-#,##0;"-"';
+      cell.font = { name: FONT, size: 10.5, bold: true, color: { argb: NAVY } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: TOTAL } };
+      cell.alignment = { vertical: 'middle', horizontal: c.sum ? 'right' : i === 0 ? 'center' : 'left' };
+      cell.border = { top: { style: 'medium', color: { argb: NAVY } }, bottom: { style: 'medium', color: { argb: NAVY } }, left: border, right: border };
+    });
+    if (opt.filter) ws.autoFilter = { from: { row: r0, column: 1 }, to: { row: last, column: cols.length } };
+    return last + 3;
+  }
+  function detailSheet(wb, name, list, period, folder, stamp) {
+    var ws = newSheet(wb, name, C_DETAIL.map(function (c) { return c.w; }));
+    titleRows(ws, C_DETAIL.length, '법무법인 정서 · ' + ymLabel(period) + ' 경비 명세', list.length + '건 · 합계 ' + won(sum(list)) + '원 · ' + stamp + ' · 증빙 파일 이름은 \'증빙\' 폴더 파일과 같습니다');
+    var rows = detailRows(list, period, folder);
+    table(ws, 4, C_DETAIL, rows, { filter: true, tall: true });
+    ws.views = [{ state: 'frozen', ySplit: 4, xSplit: 2, showGridLines: false }];
+    ws.pageSetup.printTitlesRow = '4:4';
+    return rows;
+  }
+  function summarySheet(wb, name, title, list, months) {
+    var ws = newSheet(wb, name, [18, 10, 15, 13, 14, 14, 14, 14]);
+    titleRows(ws, 8, title, list.length + '건 · 합계 ' + won(sum(list)) + '원 · 부가세 ' + won(list.reduce(function (a, c) { return a + Number(c.vat || 0); }, 0)) + '원');
+    var r = table(ws, 4, C_ACC, groupRows(list, function (c) { return c.account || '기타'; }, ACCOUNTS), { caption: '계정과목별 합계' });
+    r = table(ws, r, C_EV, groupRows(list, function (c) { return c.evidence_type || '기타'; }, EVIDENCE), { caption: '증빙 종류별 합계' });
+    if (months) table(ws, r, C_MON, groupRows(list, function (c) { return (+c.period.slice(5, 7)) + '월'; }, months), { caption: '월별 합계' });
+  }
 
   async function download() {
     if (S.busy) return;
@@ -510,40 +803,60 @@
     S.busy = true; btn.disabled = true;
     try {
       btn.textContent = '도구 불러오는 중…';
-      var XLSX = await loadScript('https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js', 'XLSX');
+      var ExcelJS = await loadScript('https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js', 'ExcelJS');
       var JSZip = await loadScript('https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js', 'JSZip');
-      var wb = XLSX.utils.book_new(), zip = new JSZip(), jobs = [];
+      // 한 사진에 여러 장인데 아직 위치를 안 찾은 건이 있으면 먼저 찾기
+      var need = {};
+      t.ok.forEach(function (c) { var f = sharedFile(c); if (f && !cropOf(c) && !(c.ocr && c.ocr.crop_tried)) need[f.storage_path] = f; });
+      var np = Object.keys(need);
+      for (var q = 0; q < np.length; q++) {
+        btn.textContent = '영수증 위치 찾는 중… ' + (q + 1) + '/' + np.length;
+        try { await locate(need[np[q]]); } catch (e) { /* 못 찾으면 원본 그대로 */ }
+      }
+      var wb = new ExcelJS.Workbook(), zip = new JSZip(), jobs = [];
+      wb.creator = '법무법인 정서'; wb.created = new Date();
+      var stamp = '작성 ' + kstToday();
       var sortFn = function (a, b) { return (a.spent_on || '').localeCompare(b.spent_on || '') || a.id - b.id; };
+      var addJobs = function (list, folder) {
+        list.forEach(function (c) { c._files.forEach(function (x) { jobs.push({ c: c, f: x.f, crop: x.crop, name: folder + x.name }); }); });
+      };
       if (S.taxMode === 'month') {
         var list = t.ok.slice().sort(sortFn);
-        XLSX.utils.book_append_sheet(wb, sheet(XLSX, detailRows(list, S.taxPeriod), H_DETAIL), '경비 명세');
-        XLSX.utils.book_append_sheet(wb, sheet(XLSX, accountRows(list), H_ACC), '계정과목별 합계');
-        XLSX.utils.book_append_sheet(wb, sheet(XLSX, personRows(list), H_PER), '사람별 정산 합계');
-        list.forEach(function (c) { (c.expense_file || []).slice().sort(function (a, b) { return a.id - b.id; }).forEach(function (f, k) { jobs.push({ path: f.storage_path, name: '증빙/' + c._names[k] }); }); });
+        summarySheet(wb, '요약', '법무법인 정서 · ' + ymLabel(S.taxPeriod) + ' 경비 요약', list, null);
+        detailSheet(wb, '경비 명세', list, S.taxPeriod, '증빙/', stamp);
+        addJobs(list, '증빙/');
       } else {
+        var mOrder = [];
+        for (var mm = 1; mm <= 12; mm++) mOrder.push(mm + '월');
+        summarySheet(wb, '연간 요약', '법무법인 정서 · ' + S.taxYear + '년 경비 요약', t.ok, mOrder);
         for (var m = 1; m <= 12; m++) {
           var p = S.taxYear + '-' + String(m).padStart(2, '0');
           var ml = t.ok.filter(function (c) { return c.period === p; }).sort(sortFn);
-          XLSX.utils.book_append_sheet(wb, sheet(XLSX, detailRows(ml, p), H_DETAIL), m + '월');
-          ml.forEach(function (c) { (c.expense_file || []).slice().sort(function (a, b) { return a.id - b.id; }).forEach(function (f, k) { jobs.push({ path: f.storage_path, name: '증빙/' + p + '/' + c._names[k] }); }); });
+          if (!ml.length) continue;
+          detailSheet(wb, m + '월', ml, p, '증빙/' + p + '/', stamp);
+          addJobs(ml, '증빙/' + p + '/');
         }
-        XLSX.utils.book_append_sheet(wb, sheet(XLSX, accountRows(t.ok), H_ACC), '연간 계정과목 합계');
-        XLSX.utils.book_append_sheet(wb, sheet(XLSX, personRows(t.ok), H_PER), '연간 사람별 합계');
       }
       var xname = S.taxMode === 'month' ? '경비자료_' + S.taxPeriod + '.xlsx' : '경비자료_' + S.taxYear + '년.xlsx';
-      zip.file(xname, XLSX.write(wb, { bookType: 'xlsx', type: 'array' }));
-      // 증빙 파일: 5분짜리 주소를 100개씩 받아 차례로 내려받음
+      zip.file(xname, await wb.xlsx.writeBuffer());
+      // 증빙 파일: 잘라야 하는 건 브라우저에서 잘라 JPG로, 나머지는 원본 그대로
       var miss = [];
       for (var i = 0; i < jobs.length; i += 100) {
         var part = jobs.slice(i, i + 100);
-        var r = await client().storage.from(BUCKET).createSignedUrls(part.map(function (j) { return j.path; }), 600);
+        var r = await client().storage.from(BUCKET).createSignedUrls(part.map(function (j) { return j.f.storage_path; }), 600);
         var urls = (r.data || []).map(function (x) { return x.signedUrl; });
         for (var k = 0; k < part.length; k++) {
           btn.textContent = '증빙 모으는 중… ' + (i + k + 1) + '/' + jobs.length;
+          var jb = part[k];
           try {
+            if (jb.crop) {
+              var bl = await croppedBlob(jb.c, jb.f).catch(function () { return null; });
+              if (bl) { zip.file(jb.name, bl); continue; }
+              jb.name = jb.name.replace(/\.jpg$/, '.' + extOf(jb.f));
+            }
             var res = await fetch(urls[k]); if (!res.ok) throw new Error(res.status);
-            zip.file(part[k].name, await res.arrayBuffer());
-          } catch (e) { miss.push(part[k].name); }
+            zip.file(jb.name, await res.arrayBuffer());
+          } catch (e) { miss.push(jb.name); }
         }
       }
       if (miss.length) zip.file('못 담은 증빙.txt', miss.join('\r\n'));
@@ -613,6 +926,8 @@
     if (act === 'save') return save(id);
     if (act === 'approve') return approve(id);
     if (act === 'reject') return reject(id);
+    if (act === 'orig') return showOriginal(id);
+    if (act === 'recrop') return openCropper(id);
     if (act === 'file') { var fl = document.getElementById('gb-files'); if (fl && fl._show) fl._show(Number(el.getAttribute('data-i'))); return; }
     if (act === 'zoom') { var z = document.getElementById('gb-zoom'); z.innerHTML = '<img src="' + esc(el.getAttribute('src')) + '" alt="">'; z.classList.add('show'); return; }
     if (act === 'unzoom') { el.classList.remove('show'); el.innerHTML = ''; return; }
@@ -632,6 +947,7 @@
   }
   function onEsc(e) {
     if (e.key !== 'Escape') return;
+    var cp = document.getElementById('gb-crop'); if (cp) { cp.remove(); return; }
     var z = document.getElementById('gb-zoom'); if (z && z.classList.contains('show')) { z.classList.remove('show'); return; }
     window.closeExpense();
   }
@@ -668,5 +984,5 @@
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', kick); else kick();
   }
   // 시험용
-  if (typeof module !== 'undefined' && module.exports) module.exports = { taxWarnings: taxWarnings, prevYm: prevYm };
+  if (typeof module !== 'undefined' && module.exports) module.exports = { taxWarnings: taxWarnings, prevYm: prevYm, _xl: { summarySheet: summarySheet, detailSheet: detailSheet, cropCanvas: cropCanvas } };
 })();
