@@ -14,6 +14,7 @@
 import { computeDeadlines, type Deadline, type OtherCase } from "../case-view/deadlines.ts";
 import { computeInvDeadlines } from "../case-view/inv_deadlines.ts";
 import { worksToken, type AuthEnv } from "../meet-sync/works_auth.ts";
+import { nextHearingLines, withNext } from "./next_hearing.ts";
 import { APPEAL_KINDS, card, isTeamCase, pick, prosTrackLines, roomMessage, deadlineLines, waiveFor, type SentRow, type Waive } from "./plan.ts";
 
 export type Env = AuthEnv & { sbUrl: string; sbKey: string; bots?: string[] };
@@ -23,6 +24,7 @@ const enc = encodeURIComponent;
 // 방 제목 맨 앞 [종결]·(종결/병합) 같은 표시
 export const isClosedTitle = (t: unknown) => /^\s*[\[(]\s*종결/.test(String(t ?? ""));
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
+const kstHM = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(11, 16);
 const kstToday = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
 const addDays = (d: string, n: number) => new Date(Date.parse(d + "T00:00:00Z") + n * 864e5).toISOString().slice(0, 10);
 
@@ -57,7 +59,7 @@ export function isMuted(mutes: Mute[], code: string, kind: string, due: string):
   return mutes.some((m) => m.l_code === code && (!m.kind || (m.kind === kind && (!m.due || m.due.slice(0, 10) === due))));
 }
 
-export async function buildPlan(env: Env, today: string, fetcher: typeof fetch = fetch): Promise<Plan> {
+export async function buildPlan(env: Env, today: string, fetcher: typeof fetch = fetch, nowHM = kstHM()): Promise<Plan> {
   // 1) 기한이 생길 수 있는 사건: 최근 선고·기록접수통지가 있는 사건 (7일 + 50일 경과 + 여유)
   const since = addDays(today, -90);
   const trig = await restAll(env, `lw_process_events?select=l_num&lp_appoint_date=gte.${since}&or=(lp_contents.like.*선고*,lp_contents.like.*소송기록접수통지*)`, fetcher);
@@ -178,8 +180,38 @@ export async function buildPlan(env: Env, today: string, fetcher: typeof fetch =
     add(c, r, dls, shown);
   }
 
-  for (const [channel, g] of perRoom) plan.rooms.push({ channel, text: roomMessage(g.code, g.client, g.charge, g.lines), cards: g.cards });
+  // 6) 알림 맨 아래 다음 기일 한 줄 (2026-12-23 석원): 방에 연결된 사건 전부의 가장 빠른 기일, 없으면 조사 일정, 없으면 "없음"
+  const next = await nextByRoom(env, [...perRoom.keys()], rooms, today, nowHM, fetcher).catch(() => new Map<string, string[]>());
+  for (const [channel, g] of perRoom) plan.rooms.push({ channel, text: withNext(roomMessage(g.code, g.client, g.charge, g.lines), next.get(channel) || ["📅 다음 기일  없음"]), cards: g.cards });
   return plan;
+}
+
+async function nextByRoom(env: Env, channels: string[], rooms: any[], today: string, nowHM: string, fetcher: typeof fetch): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  if (!channels.length) return out;
+  const numsOf = new Map<string, number[]>();
+  for (const ch of channels) numsOf.set(ch, [...new Set(rooms.filter((r) => r.channel_id === ch && r.l_num).map((r) => Number(r.l_num)).filter((n) => Number.isFinite(n)))]);
+  const all = [...new Set([...numsOf.values()].flat())];
+  const court = all.filter((n) => n > 0);
+  const evs: any[] = [], logs: any[] = [], abs: any[] = [];
+  for (let i = 0; i < court.length; i += 50) {
+    const part = inList(court.slice(i, i + 50));
+    evs.push(...await restAll(env, `lw_process_events?select=l_num,lp_set,lp_appoint_date,lp_appoint_time,lp_contents,lp_remark&lp_set=eq.기일&lp_appoint_date=gte.${today}&l_num=in.${part}`, fetcher));
+    logs.push(...await restAll(env, `lw_case_detail?select=l_num,scourt_appoint_log&l_num=in.${part}`, fetcher).catch(() => []));
+    abs.push(...await restAll(env, `hearing_attend?select=l_num,hdate&attend=eq.false&hdate=gte.${today}&l_num=in.${part}`, fetcher).catch(() => []));
+  }
+  const inv = await restAll(env, `room_event?select=channel_id,l_num,kind,ev_date,ev_time,summary,state,msg_at&hidden=eq.false&kind=eq.조사&ev_date=gte.${today}`, fetcher).catch(() => []);
+  for (const ch of channels) {
+    const ns = new Set(numsOf.get(ch) || []);
+    out.set(ch, nextHearingLines(
+      evs.filter((e) => ns.has(Number(e.l_num))),
+      logs.filter((l) => ns.has(Number(l.l_num))).map((l) => nz(l.scourt_appoint_log)),
+      new Set(abs.filter((a) => ns.has(Number(a.l_num))).map((a) => nz(a.hdate).slice(0, 10))),
+      today, nowHM,
+      inv.filter((e: any) => e.channel_id === ch || ns.has(Number(e.l_num))),
+    ));
+  }
+  return out;
 }
 
 async function fingerprint(s: string): Promise<string> {
