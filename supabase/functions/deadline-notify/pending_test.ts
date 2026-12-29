@@ -20,3 +20,16 @@ Deno.test("직전 평일", () => {
   assertEquals(prevWeekday("2026-12-29"), "2026-12-28");
   assertEquals(prevWeekday("2026-12-28"), "2026-12-25");
 });
+
+import { computeDeadlines } from "../case-view/deadlines.ts";
+Deno.test("항소심 국선만 송달됨 → 국선 수령일로 이유서 기한 (2026-12-29)", () => {
+  const evs = [
+    { lp_num: 1, lp_set: "접수", lp_appoint_date: "2026-12-18", lp_contents: "사건접수" },
+    { lp_num: 2, lp_set: "송달", lp_appoint_date: "2026-12-22", lp_contents: "피고인1 변호인  한OO 소송기록접수통지서/항소이유서 발송", lp_remark: "2026.12.24 송달됨", delivered_date: "2026-12-24" },
+    { lp_num: 3, lp_set: "송달", lp_appoint_date: "2026-12-22", lp_contents: "피고인1  신OO 소송기록접수통지서/항소이유서 발송" },
+    { lp_num: 4, lp_set: "송달", lp_appoint_date: "2026-12-22", lp_contents: "검사  공소청장 소송기록접수통지서 발송", delivered_date: "2026-12-22" },
+  ];
+  const d = computeDeadlines("2026노1", evs, "2026-12-29").find((x) => x.kind === "항소이유서")!;
+  assertEquals(d.d, "2027-01-13");
+  assertEquals(d.who, "국선 등 변호인");
+});

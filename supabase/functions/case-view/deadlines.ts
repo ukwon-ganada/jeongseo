@@ -86,7 +86,15 @@ export function ourDefendants(evs: any[]): Set<string> | null {
 export function isNotice(e: any, ours: Set<string> | null = null): boolean {
   const c = nz(e.lp_contents);
   if (e.lp_set !== "송달" || !/소송기록접수통지/.test(c)) return false;
-  return toUs(c, ours); // 받는 사람이 피고인 본인일 때만 (문서 이름의 '국선변호인'은 상관없음)
+  return toUs(c, ours) || toOurDefCounsel(c, ours); // 피고인 본인·우리 법인 + 우리 피고인의 다른 변호인(국선 등)
+}
+
+// 우리 피고인의 다른 변호인(국선 등)이 받은 소송기록접수통지 (2026-12-29 석원, 항소심 국선만 12.24 송달된 사건)
+//  국선 뒤 사선을 선임해도 다시 통지하지 않으므로(2015도10651 전합) 국선 수령일부터 기간이 흐른다 → 빠른 날 기준에 넣는다
+function toOurDefCounsel(c: string, ours: Set<string> | null): boolean {
+  const m = c.match(/^피고인(\d*)\s+변호인\s+\S+/);
+  if (!m || OUR_FIRM.test(c)) return false;
+  return !ours || ours.has(m[1] || "1");
 }
 
 // 송달 줄이 우리 의뢰인(피고인) 본인 또는 우리 법인에게 간 것인지 (검사·다른 변호인·다른 피고인 제외)
@@ -225,7 +233,7 @@ export function computeDeadlines(code: string, evs: any[], today: string, others
       const r = round ?? { kind: "n" as const, first: e._d, got: [] as { d: string; who: string }[] };
       if (!round) items.push(r);
       const dd = isDate(e.delivered_date) ? nz(e.delivered_date).slice(0, 10) : "";
-      if (dd) r.got.push({ d: dd, who: OUR_FIRM.test(nz(e.lp_contents)) ? "우리" : "피고인" });
+      if (dd) r.got.push({ d: dd, who: OUR_FIRM.test(nz(e.lp_contents)) ? "우리" : /^피고인\d*\s+변호인/.test(nz(e.lp_contents)) ? "국선 등 변호인" : "피고인" });
     }
   }
 
@@ -289,7 +297,7 @@ export function computeDeadlines(code: string, evs: any[], today: string, others
       const prosFiled = !doneOn && prosAppeal && !ourAppeal ? prosAppeal : undefined;
       const answered = !doneOn && !prosFiled && !ourAppeal ? filings.find((f) => inRound(f) && /이유에\s*대한\s*답변서/.test(nz(f.lp_contents))) : undefined;
       const warn = prosFiled || answered ? undefined : prosOnly ? "상소장접수통지서가 우리 측에만 송달됨 — 검사만 상소했다면 이유서 제출 의무가 없습니다. 확인 필요"
-        : first.who !== "우리" && !it.got.some((g) => g.who === "우리") ? "우리 법인 수신 기록이 없어 의뢰인 수신일로 계산했습니다. 기간이 이미 진행 중일 수 있습니다" : undefined;
+        : first.who !== "우리" && !it.got.some((g) => g.who === "우리") ? "우리 법인 수신 기록이 없어 " + (first.who === "피고인" ? "의뢰인" : first.who) + " 수신일로 계산했습니다. 기간이 이미 진행 중일 수 있습니다" : undefined;
       out.push({
         t: what + " 마감", d: due, kind: what, doneOn, st: doneOn || held || prosFiled || answered ? "done" : "open", who: first.who,
         hold: held ? (held === ended ? "종국 " + md(held._d) : "공판기일 진행 " + md(held._d)) : prosFiled ? "검사만 " + (stage === 2 ? "항소" : "상고") + " " + md(prosFiled._d) : answered ? "검사 상소 · 답변서 " + md(answered._d) : undefined, warn,
