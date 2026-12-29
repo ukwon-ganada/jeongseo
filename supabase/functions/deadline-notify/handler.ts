@@ -225,8 +225,11 @@ export function prevWeekday(today: string): string {
 }
 export async function feedStale(env: Env, today: string, fetcher: typeof fetch = fetch): Promise<{ stale: boolean; last: string; since: string }> {
   const since = prevWeekday(today);
-  const a = await rest(env, `lw_process_event_changes?select=changed_at&order=changed_at.desc&limit=1`, {}, fetcher).catch(() => []);
-  const b = await rest(env, `lw_process_events?select=first_seen_at&lp_regdatetime=like.${enc("*ⓐ*")}&order=first_seen_at.desc&limit=1`, {}, fetcher).catch(() => []);
+  // 형사 사건번호(고단·고합·고정·노·도 등)만 본다. 민사 직원 수동 갱신(ⓐ)이 섞이면 형사 멈춤을 못 알아본다
+  const crim = enc("(l_code.like.*고*,l_code.like.*노*,l_code.like.*도*,l_code.like.*초*)");
+  const crimNew = enc("(new_row->>l_code.like.*고*,new_row->>l_code.like.*노*,new_row->>l_code.like.*도*,new_row->>l_code.like.*초*)");
+  const a = await rest(env, `lw_process_event_changes?select=changed_at&or=${crimNew}&order=changed_at.desc&limit=1`, {}, fetcher).catch(() => []);
+  const b = await rest(env, `lw_process_events?select=first_seen_at&lp_regdatetime=like.${enc("*ⓐ*")}&or=${crim}&order=first_seen_at.desc&limit=1`, {}, fetcher).catch(() => []);
   const ts = [nz(a?.[0]?.changed_at), nz(b?.[0]?.first_seen_at)].filter(Boolean).map((t) => Date.parse(t.replace(" ", "T"))).filter(Number.isFinite);
   if (!ts.length) return { stale: false, last: "", since };
   const lastMs = Math.max(...ts);
