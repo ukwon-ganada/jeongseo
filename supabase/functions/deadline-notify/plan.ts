@@ -55,7 +55,31 @@ export type Confirm = { action: string };
 export type Pick = { send: boolean; why: string };
 
 // 오늘 이 기한을 보낼지
+// ── 소송기록접수통지가 발송됐는데 도달일이 며칠째 안 들어온 경우 (2026-12-29 석원 "둘 다 고치기") ──
+//  항소심 사건 2건(2026-12-29): 로웨어 형사 갱신이 멈춰 도달일이 안 들어오자 기한 알림이 '도달 전'으로 조용히 멈췄다.
+//  불변기한이라, 발송 뒤 PENDING_FROM일이 지나도 도달일이 없으면 방에 "도달일 확인 필요"를 PENDING_EVERY일마다 보낸다(발송 뒤 PENDING_UNTIL일까지).
+export const PENDING_FROM = 3;
+export const PENDING_EVERY = 3;
+export const PENDING_UNTIL = 21;
+export const pendingHead = (kind: string, sentOn: string) => "🟠 " + (LABEL[kind] || kind) + " · 소송기록접수통지 발송 " + sentOn + " · 도달일 미확인";
+export function pendingPick(dl: Deadline, code: string, today: string, sent: SentRow[]): Pick | null {
+  if (dl.d || dl.st !== "expected" || !dl.sentOn || !/이유서/.test(dl.kind)) return null;
+  const n = days(dl.sentOn, today);
+  if (n < PENDING_FROM) return { send: false, why: "도달 전(발송 " + n + "일째)" };
+  if (n > PENDING_UNTIL) return { send: false, why: "도달 전(발송 " + n + "일째, 알림 기간 지남)" };
+  const head = pendingHead(dl.kind, dl.sentOn);
+  const recent = sent.some((r) => r.body.includes(code) && r.body.includes(head) && r.sent_at.slice(0, 10) > addDays(today, -PENDING_EVERY));
+  if (recent) return { send: false, why: "도달일 미확인 · " + PENDING_EVERY + "일마다" };
+  return { send: true, why: "도달일 미확인(발송 " + n + "일째)" };
+}
+export function pendingLines(dl: Deadline, today: string): string[] {
+  const n = days(dl.sentOn || today, today);
+  return [pendingHead(dl.kind, dl.sentOn || ""), "    발송 " + n + "일째 도달 기록이 없습니다 · 나의사건에서 도달일을 확인해 주세요(도달일부터 20일)"];
+}
+
 export function pick(dl: Deadline, code: string, today: string, sent: SentRow[], confirm?: Confirm): Pick {
+  const pp = confirm ? null : pendingPick(dl, code, today, sent);
+  if (pp) return pp;
   if (!dl.d) return { send: false, why: "도달 전" };
   if (dl.st === "expected") return { send: false, why: "선고 전" };
   if (dl.st === "done") return { send: false, why: dl.hold || "제출 " + (dl.doneOn || "") };

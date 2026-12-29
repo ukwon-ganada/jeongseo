@@ -104,7 +104,7 @@ export function isIndictCopy(e: any, ours: Set<string> | null = null): boolean {
   return toUs(c, ours);
 }
 
-export type Deadline = { t: string; d: string; why: string; st: "open" | "done" | "expected"; kind: string; doneOn?: string; hold?: string; warn?: string; who?: string };
+export type Deadline = { t: string; d: string; why: string; st: "open" | "done" | "expected"; kind: string; doneOn?: string; hold?: string; warn?: string; who?: string; sentOn?: string };
 
 // ── 사무실 PC(extract_deadlines.py)에만 있던 규칙 (2026-11-20 일원화, 석원 "슈파베이스로 몰아 일원화") ──
 // 상소·이유서를 낼 주체가 아닌 지위. 피해자·고소인 사건에 항소이유서 기한을 붙이면 오판이다(형소법 361조의3①은 '항소인').
@@ -257,7 +257,7 @@ export function computeDeadlines(code: string, evs: any[], today: string, others
       const stage = stageOfRound.get(it)!;
       const what = stage === 2 ? "항소이유서" : "상고이유서";
       if (!it.got.length) {
-        out.push({ t: what + " 마감", d: "", kind: what, st: "expected", why: "기록접수통지 발송 " + md(it.first) + " · 아직 도달 전" });
+        out.push({ t: what + " 마감", d: "", kind: what, st: "expected", why: "기록접수통지 발송 " + md(it.first) + " · 아직 도달 전", sentOn: it.first });
         return;
       }
       const first = it.got.slice().sort((a, b) => a.d.localeCompare(b.d))[0];

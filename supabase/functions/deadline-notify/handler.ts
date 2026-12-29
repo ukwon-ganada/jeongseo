@@ -15,7 +15,7 @@ import { computeDeadlines, type Deadline, type OtherCase } from "../case-view/de
 import { computeInvDeadlines } from "../case-view/inv_deadlines.ts";
 import { worksToken, type AuthEnv } from "../meet-sync/works_auth.ts";
 import { nextHearingLines, withNext } from "./next_hearing.ts";
-import { APPEAL_KINDS, card, isTeamCase, pick, prosTrackLines, roomMessage, deadlineLines, waiveFor, type SentRow, type Waive } from "./plan.ts";
+import { APPEAL_KINDS, card, isTeamCase, pendingLines, pick, prosTrackLines, roomMessage, deadlineLines, waiveFor, type SentRow, type Waive } from "./plan.ts";
 
 export type Env = AuthEnv & { sbUrl: string; sbKey: string; bots?: string[] };
 const API = "https://www.worksapis.com/v1.0";
@@ -147,6 +147,7 @@ export async function buildPlan(env: Env, today: string, fetcher: typeof fetch =
       plan.items.push(it);
       if (!p.send) continue;
       const g = perRoom.get(room.channel_id) || perRoom.set(room.channel_id, { code: codeShown, client: nz(c.l_client), charge: nz(c.charge_lawyer), lines: [], cards: [] }).get(room.channel_id)!;
+      if (!dl.d) { it.lines = pendingLines(dl, today); g.lines.push(...it.lines); continue; }
       it.lines = deadlineLines(dl, today, cf.get(cfKey(code, dl.kind, dl.d)));
       g.lines.push(...it.lines);
       if (g.cards.length < 10) g.cards.push(card(code, dl.kind, dl.d));
@@ -214,6 +215,27 @@ async function nextByRoom(env: Env, channels: string[], rooms: any[], today: str
   return out;
 }
 
+// ── 로웨어 형사 자동 갱신이 멈췄는지 (2026-12-29 석원 "둘 다 고치기") ──
+//  나의사건 갱신(ⓐ 표시 줄)과 송달 변경(lw_process_event_changes)이 직전 평일 0시(KST)부터 하나도 없으면 멈춘 것으로 본다.
+//  2026-12-24 17시 뒤로 갱신이 없어 소송기록접수통지 도달일이 안 들어온 것이 계기.
+export function prevWeekday(today: string): string {
+  let d = addDays(today, -1);
+  while ([0, 6].includes(new Date(d + "T00:00:00Z").getUTCDay())) d = addDays(d, -1);
+  return d;
+}
+export async function feedStale(env: Env, today: string, fetcher: typeof fetch = fetch): Promise<{ stale: boolean; last: string; since: string }> {
+  const since = prevWeekday(today);
+  const a = await rest(env, `lw_process_event_changes?select=changed_at&order=changed_at.desc&limit=1`, {}, fetcher).catch(() => []);
+  const b = await rest(env, `lw_process_events?select=first_seen_at&lp_regdatetime=like.${enc("*ⓐ*")}&order=first_seen_at.desc&limit=1`, {}, fetcher).catch(() => []);
+  const ts = [nz(a?.[0]?.changed_at), nz(b?.[0]?.first_seen_at)].filter(Boolean).map((t) => Date.parse(t.replace(" ", "T"))).filter(Number.isFinite);
+  if (!ts.length) return { stale: false, last: "", since };
+  const lastMs = Math.max(...ts);
+  const last = new Date(lastMs + 9 * 3600e3).toISOString().slice(0, 16).replace("T", " ");
+  return { stale: lastMs < Date.parse(since + "T00:00:00+09:00"), last, since };
+}
+export const staleText = (last: string) =>
+  "⚠️ 로웨어 형사 나의사건 자동 갱신이 멈춘 것 같습니다\n마지막 갱신 " + last + " (KST)\n송달 도달일이 안 들어오면 이유서 기한 알림이 나가지 않습니다. 로웨어에서 형사 나의사건 갱신을 한 번 돌려 주세요.";
+
 async function fingerprint(s: string): Promise<string> {
   const h = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
   return [...h].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
@@ -231,6 +253,18 @@ async function sendRoom(env: Env, token: string, channel: string, content: unkno
   throw new Error(last);
 }
 
+async function sendUser(env: Env, token: string, userId: string, content: unknown, fetcher: typeof fetch): Promise<string> {
+  let last = "";
+  for (const bot of env.bots || ["12905890", "13580302"]) {
+    const r = await fetcher(`${API}/bots/${bot}/users/${userId}/messages`, {
+      method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify({ content }),
+    });
+    if (r.ok) return bot;
+    last = r.status + " " + (await r.text()).slice(0, 120);
+  }
+  throw new Error(last);
+}
+
 export async function handle(req: Request, env: Env, fetcher: typeof fetch = fetch): Promise<Response> {
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
   const set = await rest(env, "lw_settings?select=key,value&key=in.(cron_secret,dl_notify_send)", {}, fetcher).catch(() => []) || [];
@@ -239,7 +273,8 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
   const b = await req.json().catch(() => ({}));
   const today = /^\d{4}-\d{2}-\d{2}$/.test(nz(b?.today)) ? nz(b.today) : kstToday();
   const plan = await buildPlan(env, today, fetcher);
-  if (b?.dryRun !== false) return json({ dryRun: true, ...plan });
+  const fs = await feedStale(env, today, fetcher).catch(() => ({ stale: false, last: "", since: "" }));
+  if (b?.dryRun !== false) return json({ dryRun: true, feed: fs, ...plan });
   if (val("dl_notify_send") !== "on") return json({ error: "발송 스위치(lw_settings.dl_notify_send)가 꺼져 있습니다", ...plan }, 409);
   if (b?.today) return json({ error: "실제 발송은 오늘 기준으로만" }, 400);
 
@@ -259,11 +294,32 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
       result.push({ channel: r.channel, error: String((e as Error)?.message || e) });
     }
   }
+  // 로웨어 갱신이 멈췄으면 관리자(admin_user)에게 하루 한 번 개인 메시지
+  let feedAlert: any = null;
+  if (fs.stale) {
+    const text = staleText(fs.last);
+    const admins = await rest(env, `admin_user?select=works_user_id,name`, {}, fetcher).catch(() => []) || [];
+    feedAlert = [];
+    for (const a of admins) {
+      const uid = nz(a.works_user_id);
+      if (!uid) continue;
+      const fp = await fingerprint("admin|" + uid + "|" + today + "|" + text);
+      const dup = await rest(env, `sent?select=id&fingerprint=eq.${fp}&limit=1`, {}, fetcher).catch(() => []);
+      if (dup?.length) { feedAlert.push({ to: nz(a.name), skip: "오늘 이미 보냄" }); continue; }
+      try {
+        const bot = await sendUser(env, token, uid, { type: "text", text }, fetcher);
+        await rest(env, "sent", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ fingerprint: fp, channel_id: "user:" + uid, l_code: null, sent_at: new Date().toISOString(), body: text, sent_by: "supabase:" + bot }) }, fetcher);
+        feedAlert.push({ to: nz(a.name), ok: true });
+      } catch (e) {
+        feedAlert.push({ to: nz(a.name), error: String((e as Error)?.message || e) });
+      }
+    }
+  }
   // 방 글로 알아본 "상소 안 함"을 사람 확정 기록으로도 남겨 사건 화면 기한 탭에 회색 [상소 안 함]으로 보이게
   for (const t of plan.toConfirm) {
     const r = await fetcher(env.sbUrl + "/rest/v1/deadline_confirm", { method: "POST", headers: { apikey: env.sbKey, Authorization: "Bearer " + env.sbKey, "Content-Type": "application/json", Prefer: "return=minimal" },
       body: JSON.stringify({ l_code: t.l_code, kind: t.kind, due: t.due, action: "상소 안 함", works_user_id: t.works_user_id, channel_id: t.channel_id }) }).catch(() => null);
     await r?.body?.cancel();
   }
-  return json({ dryRun: false, today, sent: result, noRoom: plan.noRoom, confirmed: plan.toConfirm.length });
+  return json({ dryRun: false, today, sent: result, noRoom: plan.noRoom, confirmed: plan.toConfirm.length, feed: fs, feedAlert });
 }
