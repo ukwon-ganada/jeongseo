@@ -59,23 +59,29 @@ Deno.test("약식·신청 사건은 계산 안 함", () => {
   assertEquals(computeDeadlines("2026고약123", [V("2026-10-01")], "2026-11-13"), []);
 });
 
-Deno.test("병합 사건: 주 사건 기록의 '항소이유서(26-100177)' 줄이나 병합 뒤 우리 이유서 제출이면 제출 (안형진)", () => {
+Deno.test("병합 사건: 주 사건 기록에 이 사건번호가 붙은 '항소이유서(26-100177)' 줄이 있어야 제출. 주 사건 이유서만으론 제출 아님 (2026-12-30 석원)", () => {
   const mine = [S("2026-10-02", "피고인1 변호인  법무법인 정서 소송기록접수통지서 발송", "2026-10-13")];
   const main = { code: "2026노364", evs: [
     { lp_set: "명령", lp_appoint_date: "2026-10-13", lp_contents: "(피고인 안OO) 피고인 병합심리결정" },
     F("2026-10-19", "피고인2 변호인  법OOOOOO 항소이유서 제출"),
     S("2026-10-20", "검사  서울광역공소청 인천지부공소청장 항소이유서(26-100177) 발송", null),
+    F("2026-10-21", "피고인2 변호인  법OOOOOO 항소이유서(26-100177) 제출"),
   ] };
   const dl = computeDeadlines("2026노100177", mine, "2026-11-17", [main]);
-  assertEquals(dl.map((x) => [x.t, x.d, x.st, x.doneOn]), [["항소이유서 마감", "2026-11-02", "done", "2026-10-19"]]);
+  assertEquals(dl.map((x) => [x.t, x.d, x.st, x.doneOn]), [["항소이유서 마감", "2026-11-02", "done", "2026-10-21"]]);
   assertEquals(dl[0].why.includes("2026노364에 병합됨"), true);
   // 괄호 줄만 있어도 제출
-  const only = computeDeadlines("2026노100177", mine, "2026-11-17", [{ code: "2026노364", evs: [main.evs[2]] }]);
-  assertEquals([only[0].st, only[0].doneOn], ["done", "2026-10-20"]);
+  const only = computeDeadlines("2026노100177", mine, "2026-11-17", [{ code: "2026노364", evs: [main.evs[3]] }]);
+  assertEquals([only[0].st, only[0].doneOn], ["done", "2026-10-21"]);
+  // 검사가 낸 번호 붙은 이유서는 우리 제출 아님
+  assertEquals(computeDeadlines("2026노100177", mine, "2026-11-17", [{ code: "2026노364", evs: [main.evs[2]] }])[0].st, "open");
+  // 병합 뒤 주 사건에 낸 우리 이유서(번호 없음)만 있으면 병합된 사건은 아직 안 낸 것 (2026-12-30 석원)
+  const mainOnly = computeDeadlines("2026노100177", mine, "2026-11-17", [{ code: "2026노364", evs: [main.evs[0], main.evs[1]] }]);
+  assertEquals(mainOnly[0].st, "open");
   // 병합만 되고 제출 줄이 없으면 열어 두고 안내
   const open = computeDeadlines("2026노100177", mine, "2026-11-17", [{ code: "2026노364", evs: [main.evs[0]] }]);
   assertEquals(open[0].st, "open");
-  assertEquals(open[0].why.endsWith("2026노364에 병합됨, 그 사건에 제출"), true);
+  assertEquals(open[0].why.endsWith("2026노364에 병합됨 (이 사건 이유서도 따로 내야 함)"), true);
   // 다른 사건이 없으면 예전과 같음
   assertEquals(computeDeadlines("2026노100177", mine, "2026-11-17")[0].st, "open");
 });
