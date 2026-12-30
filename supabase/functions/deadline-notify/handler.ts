@@ -11,11 +11,11 @@
 //
 //  배포: verify_jwt=false. 시크릿: WORKS_CLIENT_ID, WORKS_CLIENT_SECRET, WORKS_SERVICE_ACCOUNT, WORKS_PRIVATE_KEY (봇 함수와 같음)
 // ============================================================================
-import { computeDeadlines, type Deadline, type OtherCase } from "../case-view/deadlines.ts";
+import { computeDeadlines, courtStage, NOT_APPELLANT, type Deadline, type OtherCase } from "../case-view/deadlines.ts";
 import { computeInvDeadlines } from "../case-view/inv_deadlines.ts";
 import { worksToken, type AuthEnv } from "../meet-sync/works_auth.ts";
 import { nextHearingLines, withNext } from "./next_hearing.ts";
-import { APPEAL_KINDS, card, isTeamCase, pendingLines, pick, prosTrackLines, roomMessage, deadlineLines, waiveFor, type SentRow, type Waive } from "./plan.ts";
+import { APPEAL_KINDS, card, isTeamCase, pendingLines, pick, prosTrackLines, roomMessage, deadlineLines, unregisteredCheck, waiveFor, type SentRow, type Waive } from "./plan.ts";
 
 export type Env = AuthEnv & { sbUrl: string; sbKey: string; bots?: string[] };
 const API = "https://www.worksapis.com/v1.0";
@@ -161,6 +161,28 @@ export async function buildPlan(env: Env, today: string, fetcher: typeof fetch =
     const rs = roomsOf.get(ln) || [];
     // 사건 화면처럼 방마다 사건 하나: 이 사건이 주 사건인 방을 먼저, 없으면 첫 방
     add(c, rs.find((r) => r.is_primary) || rs[0] || null, dls, nz(c.l_code));
+  }
+
+  // 4-2) 윗심급 사건이 로웨어에 없으면 방에 "로웨어 등록 필요" (2026-12-30 석원)
+  //  같은 방에 윗심급 사건이 붙어 있거나, 로웨어에 같은 의뢰인의 윗심급 사건(최근 접수)이 있으면 보내지 않는다(방 연결 문제는 따로)
+  const upperCases = await restAll(env, `case_all?select=l_client,l_code,accept_date&accept_date=gte.${addDays(today, -150)}&or=(l_code.like.*노*,l_code.like.*도*)`, fetcher).catch(() => []);
+  for (const c of courtCases) {
+    const ln = Number(c.l_num);
+    const stage = courtStage(nz(c.l_code));
+    if ((stage !== 1 && stage !== 2) || NOT_APPELLANT.has(nz(c.client_position))) continue;
+    const rs = roomsOf.get(ln) || [];
+    const room = rs.find((r) => r.is_primary) || rs[0];
+    if (!room) continue;
+    const inRoom = rooms.some((r) => r.channel_id === room.channel_id && r.l_num && courtStage(nz(caseBy.get(Number(r.l_num))?.l_code || r.case_no)) > stage);
+    if (inRoom) continue;
+    const client = nz(c.l_client).replace(/\s/g, "");
+    const ups = client ? upperCases.filter((u: any) => nz(u.l_client).replace(/\s/g, "") === client && courtStage(nz(u.l_code)) > stage).map((u: any) => nz(u.accept_date)) : [];
+    const u = unregisteredCheck(nz(c.l_code), stage, evBy.get(ln) || [], today, sent, ups);
+    if (!u) continue;
+    plan.items.push({ room: room.channel_id, code: nz(c.l_code), head: nz(c.l_client), kind: stage === 1 ? "항소심 미등록" : "상고심 미등록", due: "", send: u.send, why: u.why, lines: u.lines });
+    if (!u.send) continue;
+    const g = perRoom.get(room.channel_id) || perRoom.set(room.channel_id, { code: nz(c.l_code), client: nz(c.l_client), charge: nz(c.charge_lawyer), lines: [], cards: [] }).get(room.channel_id)!;
+    g.lines.push(...u.lines);
   }
 
   // 5) 수사 단계 기한: 방 대화에서 뽑은 처분·통지 줄(room_event)로 방마다 계산 (사건 화면 applyInvDeadlines와 같음)

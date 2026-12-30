@@ -165,3 +165,43 @@ export function prosTrackLines(code: string, kind: string, due: string, today: s
   if (sent.some((r) => r.body.includes(code) && r.body.includes(head))) return [];
   return [head + "  (" + kind + " 마감 " + md(due) + " 지남)", "    나의사건에 검사 " + kind + "장이 아직 보이지 않습니다"];
 }
+
+// ── 윗심급 사건이 로웨어에 없을 때 (2026-12-30 석원 "로웨어 입력하라는 경고, 반영해줘") ──
+//  기한 알림은 로웨어 사건·진행내역으로만 계산한다. 항소심 사건이 로웨어에 등록되지 않으면 소송기록접수통지가 와도
+//  이유서 기한을 계산할 사건이 없어 알림이 조용히 빠진다(우리 법인 대신 피고인 본인에게만 통지가 간 사건).
+//  → 아랫심급 기록에 "항소기록송부/상고기록송부"가 찍혔거나, 우리 쪽·검사 상소장 제출 뒤 UNREG_WAIT일이 지났는데
+//    같은 방에 윗심급 사건이 없고 로웨어에도 같은 의뢰인의 윗심급 사건이 없으면, 방에 "로웨어 등록 필요"를 UNREG_EVERY일마다 보낸다.
+//    시작점에서 UNREG_UNTIL일이 지나면 멈춘다.
+export const UNREG_WAIT = 14;
+export const UNREG_EVERY = 3;
+export const UNREG_UNTIL = 30;
+export const unregTag = "사건 로웨어 미등록";
+export type Unreg = { send: boolean; why: string; lines: string[] };
+const mdd = (d: string) => Number(d.slice(5, 7)) + "." + Number(d.slice(8, 10));
+// upperAccepts: 로웨어에 있는 같은 의뢰인 윗심급 사건들의 접수일. 이 심급 선고 뒤 접수된 게 있으면 등록된 것으로 본다
+export function unregisteredCheck(code: string, stage: number, evs: any[], today: string, sent: SentRow[], upperAccepts: string[] = []): Unreg | null {
+  if (stage !== 1 && stage !== 2) return null;
+  const upper = stage === 1 ? "항소심" : "상고심";
+  const what = stage === 1 ? "항소" : "상고";
+  const list = (evs || []).map((e) => ({ d: nz(e.lp_appoint_date).slice(0, 10), c: nz(e.lp_contents), set: nz(e.lp_set), r: nz(e.lp_remark) }))
+    .filter((e) => /^\d{4}-\d{2}-\d{2}$/.test(e.d)).sort((a, b) => a.d.localeCompare(b.d));
+  // 마지막 선고 뒤의 일만 본다(지난 심급의 상소는 이미 끝난 일)
+  const verdict = [...list].reverse().find((e) => (e.set === "접수" && /종국\s*:\s*선고/.test(e.c)) || (e.set === "기일" && /선고/.test(e.c) && /선고/.test(e.r) && !/연기|변경|취소|추정/.test(e.r)));
+  if (!verdict) return null;
+  if (upperAccepts.some((d) => nz(d).slice(0, 10) >= verdict.d)) return null;
+  const after = list.filter((e) => e.d >= verdict.d);
+  if (after.some((e) => /(상소|항소|상고)\s*(포기|취하)/.test(e.c))) return null;
+  const sendLine = after.find((e) => new RegExp(what + "기록송부").test(e.c));
+  const appeal = after.find((e) => new RegExp(what + "장").test(e.c) && /제출/.test(e.c));
+  let from = "", head = "";
+  if (sendLine) { from = sendLine.d; head = "🟠 " + upper + " " + unregTag + " · " + what + "기록송부 " + mdd(from); }
+  else if (appeal && days(appeal.d, today) >= UNREG_WAIT) { from = addDays(appeal.d, UNREG_WAIT); head = "🟠 " + upper + " " + unregTag + " · " + what + "장 제출 " + mdd(appeal.d) + " 뒤 " + upper + " 사건 없음"; }
+  else return null;
+  const n = days(from, today);
+  if (n < 1) return { send: false, why: upper + " 미등록(" + what + "기록송부 당일)", lines: [] };
+  if (n > UNREG_UNTIL) return { send: false, why: upper + " 미등록(알림 기간 지남)", lines: [] };
+  const lines = [head, "    로웨어에 " + upper + " 사건을 등록해야 이유서 기한(기록접수통지 도달 + 20일)을 알려 드릴 수 있습니다"];
+  const recent = sent.some((r) => r.body.includes(code) && r.body.includes(upper + " " + unregTag) && r.sent_at.slice(0, 10) > addDays(today, -UNREG_EVERY));
+  if (recent) return { send: false, why: upper + " 미등록 · " + UNREG_EVERY + "일마다", lines };
+  return { send: true, why: upper + " 미등록", lines };
+}
