@@ -136,8 +136,9 @@ export function ourFiling(c: string, ours: Set<string> | null, single: boolean):
 
 // 병합 사건(규칙서 R21~R23, 석원 확정 2026-11-17): 같은 방의 다른 사건(주 사건)에 병합되면 이유서는 주 사건 기록에만 남는다.
 //  ① 다른 사건 기록에 "항소이유서(26-100177)"처럼 이 사건번호가 괄호로 붙은 이유서 줄 → 제출
-//  ② 다른 사건에 병합심리결정·분리.병합결정이 있고 그날 이후 우리 쪽 이유서 제출 줄 → 제출
-//  병합은 됐는데 제출 줄이 없으면 열어 두고 "○○에 병합됨, 그 사건에 제출"을 적는다.
+//  병합은 됐는데 이 사건번호가 붙은 이유서 줄이 없으면 열어 두고 "○○에 병합됨"을 적는다.
+//  (예전 ② "병합 결정 뒤 주 사건에 낸 우리 이유서도 제출"은 뺐다: 병합된 사건도 사건마다 이유서가 따로 들어가야 한다.
+//   2026-12-30 석원)
 export type OtherCase = { code: string; evs: any[] };
 const MERGE_RE = /병합심리결정|분리\s*[.·]?\s*병합\s*결정/;
 const OURS_RE = /법무법인\s*정서|법O{6}(?!O)/;
@@ -156,15 +157,14 @@ export function mergedReason(code: string, from: string, others: OtherCase[]): {
     if (stage && courtStage(o.code) && courtStage(o.code) !== stage) continue;
     const list = (o.evs || []).filter((e) => isDate(e.lp_appoint_date)).map((e) => ({ d: nz(e.lp_appoint_date).slice(0, 10), c: nz(e.lp_contents), set: e.lp_set }));
     for (const e of list) {
-      if (e.d < from || !/이유서/.test(e.c) || /연장|기간/.test(e.c)) continue;
+      // 검사가 낸 "항소이유서(26-100177)"는 우리 제출이 아니다 (2026-12-30)
+      if (e.d < from || !/이유서/.test(e.c) || /연장|기간/.test(e.c) || /^\s*검사/.test(e.c)) continue;
       const paren = e.c.match(/이유서\s*\(([^)]*)\)/);
       if (paren && mine.some((n) => paren[1].replace(/\s/g, "") === n)) { if (!best || e.d < best) best = e.d; }
     }
     const merge = list.filter((e) => MERGE_RE.test(e.c)).map((e) => e.d).sort()[0];
     if (!merge) continue;
     into = into || o.code;
-    const f = list.find((e) => e.set === "서면" && e.d >= merge && e.d >= from && /이유서/.test(e.c) && !/연장|기간|보충/.test(e.c) && OURS_RE.test(e.c));
-    if (f && (!best || f.d < best)) best = f.d;
   }
   return { done: best, into };
 }
@@ -294,7 +294,7 @@ export function computeDeadlines(code: string, evs: any[], today: string, others
         t: what + " 마감", d: due, kind: what, doneOn, st: doneOn || held || prosFiled || answered ? "done" : "open", who: first.who,
         hold: held ? (held === ended ? "종국 " + md(held._d) : "공판기일 진행 " + md(held._d)) : prosFiled ? "검사만 " + (stage === 2 ? "항소" : "상고") + " " + md(prosFiled._d) : answered ? "검사 상소 · 답변서 " + md(answered._d) : undefined, warn,
         why: "기록접수통지 도달 " + md(first.d) + "(" + first.who + ") + 20일" + (moved ? " (쉬는 날이라 다음 평일)" : "") +
-          (mg.into ? " · " + mg.into + "에 병합됨" + (mg.done ? ", 그 사건에 제출 " + md(mg.done) : ", 그 사건에 제출") : ""),
+          (mg.into ? " · " + mg.into + "에 병합됨" + (mg.done ? ", 그 사건에 이 사건 이유서 제출 " + md(mg.done) : " (이 사건 이유서도 따로 내야 함)") : ""),
       });
     }
   });
