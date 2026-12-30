@@ -1,5 +1,5 @@
 import { assertEquals } from "jsr:@std/assert@1";
-import { alreadyInCalendar, noticeMessage } from "./hearing_notify.ts";
+import { alreadyInCalendar, calendarMatch, noticeMessage } from "./hearing_notify.ts";
 import { buildPlan } from "./schedule_cmd.ts";
 
 Deno.test("캘린더에 이미 있나", () => {
@@ -52,4 +52,15 @@ Deno.test("상대방 이름·줄인 조합 이름으로도 짝 찾기 (주안10�
   if (!alreadyInCalendar(evs, ["인천광역시 미추홀구", "주안10구역주택재개발정비사업조합"], "14:50")) throw new Error("주안");
   if (alreadyInCalendar(evs, ["김철수"], "14:50")) throw new Error("다른 사람");
   if (alreadyInCalendar(evs, ["인천광역시 미추홀구"], "10:00")) throw new Error("시각");
+});
+
+Deno.test("시각 5분 차이까지 같은 일정, 넘으면 시간이 다름(2026-12-30)", () => {
+  const evs = [{ summary: "강)조정_홍길동", start: "2027-02-01T15:30:00+09:00" }];
+  if (calendarMatch(evs, "홍길동", "15:33").kind !== "same") throw new Error("3분");
+  if (calendarMatch(evs, "홍길동", "15:35").kind !== "same") throw new Error("5분");
+  const d = calendarMatch(evs, "홍길동", "15:36");
+  if (d.kind !== "diff" || d.calTime !== "15:30") throw new Error("6분");
+  if (calendarMatch(evs, "김철수", "15:30").kind !== "none") throw new Error("다른 사람");
+  const m: any = noticeMessage({ summary: "조정_홍길동", date: "2027-02-01", time: "16:00", location: "" } as any, "", true, "", "강현구 15:30");
+  if (!m.contentText.startsWith("캘린더와 시간이 다름") || !m.contentText.includes("16:00") || !m.contentText.includes("강현구 15:30")) throw new Error(m.contentText);
 });

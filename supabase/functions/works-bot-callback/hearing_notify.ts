@@ -64,14 +64,27 @@ export const coreName = (s: string) => String(s || "")
   .replace(/\s/g, "");
 // 당사자 이름 하나라도 맞으면 된다(우리 의뢰인이 로웨어에 앞에 안 나올 수 있음). 긴 이름은 앞 5글자만 본다
 // (2026-11-26 "주안10구역주택재개발정비사업조합" vs 캘린더 "주안10구역조합"). 시각이 같아야 하므로 앞 5글자로도 충분히 좁다
-export function alreadyInCalendar(events: { summary: string; start: string }[], client: string | string[], time: string): boolean {
+// 시각은 5분 차이까지 같은 일정으로 본다(석원 2026-12-30, 조정 기일 로웨어 15:33 vs 캘린더 15:30)
+export const TIME_SLACK_MIN = 5;
+const mins = (t: string) => { const m = /^(\d{1,2}):(\d{2})/.exec(t || ""); return m ? +m[1] * 60 + +m[2] : NaN; };
+// same: 이름 맞고 시각 5분 안(또는 종일·시각 없음) / diff: 이름은 맞는데 시각이 5분 넘게 다름(calTime=캘린더 시각) / none
+export function calendarMatch(events: { summary: string; start: string }[], client: string | string[], time: string): { kind: "same" | "diff" | "none"; calTime?: string } {
   const names = [...new Set((Array.isArray(client) ? client : [client]).map(coreName).filter((n) => n.length >= 2).map((n) => n.length > 5 ? n.slice(0, 5) : n))];
-  if (!names.length) return false;
-  return events.some((e) => {
-    if (/취소/.test(e.summary) || !(!time || !e.start.includes("T") || e.start.slice(11, 16) === time)) return false;
+  if (!names.length) return { kind: "none" };
+  let diff = "";
+  for (const e of events) {
+    if (/취소/.test(e.summary)) continue;
     const sum = coreName(e.summary.replace(/\s*(외|外)\s*\d+\s*(명|인)?/g, ""));
-    return names.some((n) => sum.includes(n));
-  });
+    if (!names.some((n) => sum.includes(n))) continue;
+    if (!time || !e.start.includes("T")) return { kind: "same" };
+    const ct = e.start.slice(11, 16), d = Math.abs(mins(ct) - mins(time));
+    if (!(d > TIME_SLACK_MIN)) return { kind: "same" };
+    if (!diff) diff = ct;
+  }
+  return diff ? { kind: "diff", calTime: diff } : { kind: "none" };
+}
+export function alreadyInCalendar(events: { summary: string; start: string }[], client: string | string[], time: string): boolean {
+  return calendarMatch(events, client, time).kind === "same";
 }
 
 export const isRehab = (code: string) => /\d(개회|개확|개보|하단|하면|하합|하확|회단|회합|회확|간회)\d/.test(String(code || "").replace(/\s/g, ""));
@@ -214,24 +227,26 @@ export async function hearingNotify(env: SchedEnv, o: NotifyOpts, fetcher: typeo
     const lws = lawyersFromTitle(room?.room_title || "");
     // 머리글 변호사 캘린더를 먼저 보고, 없으면 담당 변호사·변호사 넷 캘린더도 본다(박) 사건도 서고은 캘린더에 넣는 경우가 많음, 2026-11-25 신상현·소현섭)
     const who = [...new Set([...lws.map((l) => l.name), ...String(c.charge_lawyer || "").split(/[,\s]+/).filter(Boolean), "서고은", "이예나", "박종덕", "강현구"])];
-    let inCal = false;
+    let inCal = false, calDiff = "";
     const seenCal: string[] = [];
     for (const n of o.force ? [] : who) {
       const evs = await calEvents(n, r.date).catch(() => []);
-      if (alreadyInCalendar(evs, parties, plan.time)) { inCal = true; break; }
+      const m = calendarMatch(evs, parties, plan.time);
+      if (m.kind === "same") { inCal = true; break; }
+      if (m.kind === "diff" && !calDiff) calDiff = `${n} ${m.calTime}`;
       if (o.dryRun) for (const e of evs) seenCal.push(`${n}: ${e.start.slice(11, 16) || "종일"} ${e.summary}`);
     }
     // 바뀐 기일: 전에 알린 날짜 또는 로웨어 옛 값
     const p = prevBy.get(r.lp_num), old = oldBy.get(r.lp_num);
     const before = p ? `${p.ev_date} ${p.ev_time || ""}`.trim() : old?.lp_appoint_date ? `${String(old.lp_appoint_date).slice(0, 10)} ${String(old.lp_appoint_time || "").slice(0, 5)}`.trim() : "";
     const was = before && before !== `${r.date} ${r.time}`.trim() ? before : "";
-    out.items.push({ room: room ? room.channel_id.slice(0, 8) : "", sc: r.sc || undefined, summary: plan.summary, date: r.date, time: plan.time, inCal, was, contents: r.contents.slice(0, 40), client, who, ...(inCal || !o.dryRun ? {} : { seenCal: seenCal.slice(0, 30) }) });
+    out.items.push({ room: room ? room.channel_id.slice(0, 8) : "", sc: r.sc || undefined, summary: plan.summary, date: r.date, time: plan.time, inCal, was, contents: r.contents.slice(0, 40), client, who, ...(calDiff ? { calDiff } : {}), ...(inCal || !o.dryRun ? {} : { seenCal: seenCal.slice(0, 30) }) });
     if (inCal) { out.inCalendar++; records.push(rec(r, dest, "in_calendar", plan)); continue; }
     if (!o.dryRun) {
-      await sendToRoom(env, o.notifyBot, dest, noticeMessage(plan, was, missing, o.toRoom ? (c.l_code || "") : ""), fetcher);
+      await sendToRoom(env, o.notifyBot, dest, noticeMessage(plan, was, missing, o.toRoom ? (c.l_code || "") : "", calDiff), fetcher);
       out.sent++;
     }
-    records.push(rec(r, dest, "sent", plan, was));
+    records.push(rec(r, dest, calDiff ? "time_diff" : "sent", plan, was));
   }
   if (!o.dryRun && !o.noRecord && records.length) {
     await rest(env, "hearing_notice?on_conflict=lp_num,ev_date,ev_time", fetcher, {
@@ -247,11 +262,12 @@ function rec(r: Row, channel: string | null, status: string, plan: Plan | null, 
 
 const W = ["일", "월", "화", "수", "목", "금", "토"];
 const dl = (d: string) => { const t = new Date(d + "T00:00:00Z"); return `${t.getUTCMonth() + 1}.${t.getUTCDate()}.(${W[t.getUTCDay()]})`; };
-export function noticeMessage(p: Plan, was: string, missing = false, caseNo = ""): unknown {
-  const head = missing ? "캘린더에 없는 기일" : was ? `기일 변경 · 전 ${dl(was.slice(0, 10))}${was.slice(11) ? " " + was.slice(11) : ""}` : "새 기일";
+// calDiff: "강현구 15:30" = 캘린더에 이름은 있는데 시각이 5분 넘게 다름 → 두 시각을 함께 보여 준다
+export function noticeMessage(p: Plan, was: string, missing = false, caseNo = "", calDiff = ""): unknown {
+  const head = missing && calDiff ? "캘린더와 시간이 다름" : missing ? "캘린더에 없는 기일" : was ? `기일 변경 · 전 ${dl(was.slice(0, 10))}${was.slice(11) ? " " + was.slice(11) : ""}` : "새 기일";
   return {
     type: "button_template",
-    contentText: `${head}\n${caseNo ? caseNo + " " : ""}${p.summary}\n${dl(p.date)}${p.time ? " " + p.time : ""} · ${p.location || "장소 없음"}` + (p.lawyer ? `\n캘린더: ${p.lawyer}` : ""),
+    contentText: `${head}\n${caseNo ? caseNo + " " : ""}${p.summary}\n${dl(p.date)}${p.time ? " " + p.time : ""} · ${p.location || "장소 없음"}` + (calDiff ? `\n캘린더: ${calDiff}` : p.lawyer ? `\n캘린더: ${p.lawyer}` : ""),
     actions: [{ type: "uri", label: "일정 입력 창 열기", uri: calendarUrl(p) }],
   };
 }
